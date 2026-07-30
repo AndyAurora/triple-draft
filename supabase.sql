@@ -9,6 +9,15 @@
 --  NEVER put the service_role key in index.html. It bypasses every rule below.
 -- ============================================================================
 
+-- ------------------------------------------------------------ migrations ----
+-- An earlier version handed the open to a tapped-out player and made someone
+-- tap "hand the open on" to move it along, recording that in a `passes` table.
+-- The open now steps over them on its own, so both are gone. Dropping them
+-- here is what keeps a re-run of this file convergent on an older database.
+
+drop function if exists hand_open(uuid, text, uuid);
+drop table if exists passes cascade;
+
 -- ---------------------------------------------------------------- tables ----
 
 create table if not exists games (
@@ -61,13 +70,6 @@ create table if not exists bids (
   created_at timestamptz not null default now()
 );
 
-create table if not exists passes (
-  item_id   uuid not null references items(id) on delete cascade,
-  player_id uuid not null references players(id) on delete cascade,
-  game_id   uuid not null references games(id) on delete cascade,
-  primary key (item_id, player_id)
-);
-
 create table if not exists synergies (
   id        uuid primary key default gen_random_uuid(),
   game_id   uuid not null references games(id) on delete cascade,
@@ -89,9 +91,9 @@ create index if not exists synergies_game_idx on synergies(game_id);
 -- default. Revoke that and grant back exactly what the client needs, so the
 -- security-definer RPCs stay the only write path for money and bids.
 
-revoke all on games, players, items, bids, passes, synergies from anon, authenticated;
+revoke all on games, players, items, bids, synergies from anon, authenticated;
 
-grant select on games, players, items, bids, passes, synergies to anon, authenticated;
+grant select on games, players, items, bids, synergies to anon, authenticated;
 
 -- pool building happens in the lobby, straight from each player's phone
 grant insert (game_id, name, added_by), delete on items to anon, authenticated;
@@ -108,7 +110,6 @@ alter table games     enable row level security;
 alter table players   enable row level security;
 alter table items     enable row level security;
 alter table bids      enable row level security;
-alter table passes    enable row level security;
 alter table synergies enable row level security;
 
 -- Everything about a game is public information by design (it is all read
@@ -118,10 +119,9 @@ drop policy if exists p_read on games;      create policy p_read on games      f
 drop policy if exists p_read on players;    create policy p_read on players    for select to anon, authenticated using (true);
 drop policy if exists p_read on items;      create policy p_read on items      for select to anon, authenticated using (true);
 drop policy if exists p_read on bids;       create policy p_read on bids       for select to anon, authenticated using (true);
-drop policy if exists p_read on passes;     create policy p_read on passes     for select to anon, authenticated using (true);
 drop policy if exists p_read on synergies;  create policy p_read on synergies  for select to anon, authenticated using (true);
 
--- games / players / bids / passes: no client write policies at all.
+-- games / players / bids: no client write policies at all.
 -- The security-definer RPCs below bypass RLS and are the only way in.
 
 drop policy if exists p_items_add on items;
@@ -156,7 +156,7 @@ create policy p_syn_drop on synergies for delete to anon, authenticated
 do $$
 declare t text;
 begin
-  foreach t in array array['games','players','items','bids','passes','synergies'] loop
+  foreach t in array array['games','players','items','bids','synergies'] loop
     if not exists (
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
@@ -290,7 +290,6 @@ begin
   end if;
 
   delete from bids      where game_id = p_game;
-  delete from passes    where game_id = p_game;
   delete from synergies where game_id = p_game;
 
   -- two independent shuffles, server-side, so every device agrees
@@ -355,6 +354,51 @@ begin
   return json_build_object('ok', true, 'amount', amt);
 end $$;
 
+-- Budgets only ever go down, so the moment a player can't cover the minimum
+-- they are finished bidding for the rest of the game. Rather than handing them
+-- an open they can't legally answer, the open steps over them.
+--
+-- If nobody can cover the minimum, no remaining lot can ever be opened, so the
+-- rest go unsold and the room moves on to appraisal instead of deadlocking.
+--
+-- Callers already hold the `for update` lock on the games row.
+create or replace function advance_open(p_game uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare g games; n_players int; n_solvent int; hops int := 0; t int;
+begin
+  select * into g from games where id = p_game;
+  if g.id is null or g.phase <> 'draft' then return; end if;
+
+  select count(*) into n_players from players where game_id = p_game;
+  if n_players = 0 then return; end if;
+
+  select count(*) into n_solvent from players
+   where game_id = p_game and budget >= g.min_bid;
+
+  if n_solvent = 0 then
+    update items set status = 'unsold' where game_id = p_game and status = 'pool';
+    update games set phase = 'scoring', high_bid_amount = null, high_bid_player = null,
+                     updated_at = now()
+     where id = p_game;
+    return;
+  end if;
+
+  -- at least one player is solvent, so this lands inside a single lap. The hop
+  -- counter is belt-and-braces: it also unsticks a turn_index left pointing at
+  -- a seat that no longer exists.
+  t := g.turn_index;
+  while hops < n_players loop
+    exit when exists (select 1 from players
+                       where game_id = p_game and turn_pos = t and budget >= g.min_bid);
+    t    := (t + 1) % n_players;
+    hops := hops + 1;
+  end loop;
+
+  if t <> g.turn_index then
+    update games set turn_index = t, updated_at = now() where id = p_game;
+  end if;
+end $$;
+
 create or replace function sell_lot(p_game uuid, p_device text, p_expected_item uuid)
 returns json language plpgsql security definer set search_path = public as $$
 declare g games; lot items; n_players int; n_items int; next_i int;
@@ -394,74 +438,10 @@ begin
     updated_at      = now()
   where id = p_game;
 
+  -- the winner may have just spent themselves out of the game
+  perform advance_open(p_game);
+
   return json_build_object('ok', true, 'sold_item', lot.id, 'amount', g.high_bid_amount);
-end $$;
-
--- The on-turn player literally cannot cover the minimum, so the open passes on.
--- If it comes all the way around, the lot goes unsold.
-create or replace function hand_open(p_game uuid, p_device text, p_expected_item uuid)
-returns json language plpgsql security definer set search_path = public as $$
-declare g games; lot items; on_turn players; n_players int; n_items int;
-        n_passes int; next_i int;
-begin
-  select * into g from games where id = p_game for update;
-  if g.id is null or g.phase <> 'draft' then
-    return json_build_object('ok', false, 'reason', 'wrong_phase');
-  end if;
-  if g.high_bid_amount is not null then
-    return json_build_object('ok', false, 'reason', 'already_open');
-  end if;
-
-  select * into lot from items
-   where game_id = p_game and reveal_pos = g.item_index and status = 'pool';
-  if lot.id is null then return json_build_object('ok', false, 'reason', 'no_lot'); end if;
-  if p_expected_item is not null and p_expected_item <> lot.id then
-    return json_build_object('ok', false, 'reason', 'stale');
-  end if;
-
-  select * into on_turn from players where game_id = p_game and turn_pos = g.turn_index;
-  if on_turn.id is null then return json_build_object('ok', false, 'reason', 'no_seat_or_lot'); end if;
-
-  -- the host, or the stuck player themselves, may hand the open on
-  if g.host_device <> p_device and on_turn.device_id <> p_device then
-    -- a double tap: the open already moved on, so say so rather than crying "not host"
-    if exists (select 1 from passes ps join players pl on pl.id = ps.player_id
-                where ps.item_id = lot.id and pl.device_id = p_device) then
-      return json_build_object('ok', false, 'reason', 'stale');
-    end if;
-    return json_build_object('ok', false, 'reason', 'not_host');
-  end if;
-
-  -- and only when they genuinely cannot cover the minimum
-  if on_turn.budget >= g.min_bid then
-    return json_build_object('ok', false, 'reason', 'can_afford');
-  end if;
-
-  insert into passes (item_id, player_id, game_id)
-  values (lot.id, on_turn.id, p_game)
-  on conflict do nothing;                              -- idempotent
-
-  select count(*) into n_players from players where game_id = p_game;
-  select count(*) into n_passes  from passes  where item_id = lot.id;
-  select count(*) into n_items   from items   where game_id = p_game;
-
-  if n_passes < n_players then
-    update games set turn_index = (g.turn_index + 1) % n_players, updated_at = now()
-     where id = p_game;
-    return json_build_object('ok', true, 'unsold', false);
-  end if;
-
-  update items set status = 'unsold' where id = lot.id;
-  next_i := g.item_index + 1;
-  update games set
-    item_index = next_i,
-    turn_index = (g.turn_index + 1) % n_players,
-    high_bid_amount = null, high_bid_player = null,
-    phase = case when next_i >= n_items then 'scoring' else 'draft' end,
-    updated_at = now()
-  where id = p_game;
-
-  return json_build_object('ok', true, 'unsold', true);
 end $$;
 
 -- ----------------------------------------------------- phases / new games ---
@@ -495,7 +475,6 @@ begin
   if g.host_device <> p_device then return json_build_object('ok', false, 'reason', 'not_host'); end if;
 
   delete from synergies where game_id = p_game;
-  delete from passes    where game_id = p_game;
   delete from bids      where game_id = p_game;
   delete from items     where game_id = p_game;
   update players set budget = 0, turn_pos = null where game_id = p_game;
@@ -550,11 +529,6 @@ returns json language sql stable security definer set search_path = public as $$
       from bids b
       join items i on i.id = b.item_id
       where b.game_id = g.id and i.reveal_pos = g.item_index), '[]'::json),
-    'passes', coalesce((
-      select json_agg(pa.player_id)
-      from passes pa
-      join items i on i.id = pa.item_id
-      where pa.game_id = g.id and i.reveal_pos = g.item_index), '[]'::json),
     'synergies', coalesce((
       select json_agg(json_build_object(
                'id', s.id, 'player_id', s.player_id, 'item_ids', s.item_ids,
@@ -581,7 +555,6 @@ grant execute on function
   start_draft(uuid, text),
   place_bid(uuid, text, int),
   sell_lot(uuid, text, uuid),
-  hand_open(uuid, text, uuid),
   set_phase(uuid, text, text),
   reset_game(uuid, text),
   claim_host(uuid, text),
@@ -591,7 +564,8 @@ to anon, authenticated;
 
 -- Postgres grants execute to PUBLIC by default, so revoking from anon alone
 -- leaves the function callable. Revoke from public, then hand it back to the
--- owner only; the security-definer RPCs above call it internally regardless.
-revoke execute on function gen_room_code() from public, anon, authenticated;
+-- owner only; the security-definer RPCs above call these internally regardless.
+revoke execute on function gen_room_code()   from public, anon, authenticated;
+revoke execute on function advance_open(uuid) from public, anon, authenticated;
 
 -- done.
