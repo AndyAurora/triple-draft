@@ -1,0 +1,1220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>The Draft — single device</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:wght@500;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#10312a;
+    --ink-2:#1a4a3c;
+    --ink-3:#2c6551;
+    --brass:#b08d2f;
+    --brass-lt:#e2c268;
+    --brass-dk:#8a6c1d;
+    --cream:#f7f1e1;
+    --paper:#fffdf5;
+    --rule:#d9cfb4;
+    --red:#8f2d1e;
+    --shadow:0 2px 0 rgba(16,49,42,.18), 0 10px 24px -14px rgba(16,49,42,.5);
+    --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+    --slab:"Roboto Slab",Rockwell,Georgia,"Times New Roman",serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:var(--sans);
+    color:var(--ink);
+    background-color:var(--cream);
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(176,141,47,.10), transparent 45%),
+      radial-gradient(circle at 88% 92%, rgba(16,49,42,.10), transparent 50%);
+    background-attachment:fixed;
+    -webkit-text-size-adjust:100%;
+  }
+  .slab{font-family:var(--slab)}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 16px 64px}
+
+  /* ---------- masthead ---------- */
+  .masthead{
+    background:var(--ink);color:var(--cream);
+    border-bottom:4px double var(--brass);
+    padding:14px 0 12px;
+  }
+  .masthead .inner{max-width:1180px;margin:0 auto;padding:0 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .logo{font-family:var(--slab);font-weight:900;font-size:clamp(20px,4.4vw,30px);letter-spacing:.14em;text-transform:uppercase;line-height:1}
+  .logo .amp{color:var(--brass-lt)}
+  .tagline{font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:rgba(247,241,225,.62);border-left:1px solid rgba(226,194,104,.4);padding-left:14px}
+  .phase-strip{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .phase-pip{
+    font-size:10px;letter-spacing:.14em;text-transform:uppercase;font-weight:600;
+    padding:5px 9px;border-radius:999px;border:1px solid rgba(226,194,104,.28);color:rgba(247,241,225,.55);
+  }
+  .phase-pip.done{color:var(--brass-lt);border-color:rgba(226,194,104,.5)}
+  .phase-pip.now{background:var(--brass);border-color:var(--brass);color:#1a1405}
+
+  /* ---------- primitives ---------- */
+  .card{
+    background:var(--paper);border:1px solid var(--rule);border-radius:4px;
+    box-shadow:var(--shadow);
+  }
+  .card-hd{
+    display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
+    padding:12px 16px;border-bottom:1px solid var(--rule);background:linear-gradient(#fffdf5,#f4ecd8);
+  }
+  .card-hd h2{font-family:var(--slab);font-weight:700;font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0}
+  .card-hd .hint{font-size:12px;color:#6c6551;margin-left:auto}
+  .card-bd{padding:16px}
+  .sect-title{
+    font-family:var(--slab);font-weight:900;font-size:clamp(22px,4.6vw,34px);
+    letter-spacing:.02em;margin:26px 0 4px;
+  }
+  .sect-sub{color:#6c6551;font-size:14px;margin:0 0 18px;max-width:64ch}
+  .label{display:block;font-size:11px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;color:var(--ink-3);margin-bottom:6px}
+  input,textarea,select{
+    font-family:var(--sans);font-size:15px;color:var(--ink);
+    background:#fff;border:1px solid var(--rule);border-radius:3px;padding:10px 12px;width:100%;
+  }
+  input:focus,textarea:focus,select:focus{outline:2px solid var(--brass);outline-offset:0;border-color:var(--brass)}
+  textarea{min-height:96px;resize:vertical;line-height:1.5}
+  input[type=number]{ -moz-appearance:textfield }
+  input[type=number]::-webkit-outer-spin-button,input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+  .btn{
+    font-family:var(--sans);font-weight:700;font-size:13px;letter-spacing:.1em;text-transform:uppercase;
+    background:linear-gradient(#d8b458,var(--brass));color:#1c1607;border:1px solid var(--brass-dk);
+    border-radius:3px;padding:11px 16px;cursor:pointer;box-shadow:0 2px 0 var(--brass-dk);
+  }
+  .btn:hover{filter:brightness(1.06)}
+  .btn:active{transform:translateY(2px);box-shadow:0 0 0 var(--brass-dk)}
+  .btn-dark{background:var(--ink);color:var(--cream);border-color:#08201b;box-shadow:0 2px 0 #08201b}
+  .btn-ghost{background:transparent;color:var(--ink-2);border:1px solid var(--rule);box-shadow:none}
+  .btn-ghost:hover{background:#f1e9d4}
+  .btn-red{background:var(--red);color:#fff;border-color:#5f1d13;box-shadow:0 2px 0 #5f1d13}
+  .btn-lg{font-size:16px;padding:15px 26px;letter-spacing:.16em}
+  .btn-sm{font-size:11px;padding:7px 10px}
+  .btn:disabled{opacity:.34;cursor:not-allowed;filter:grayscale(.5);box-shadow:none;transform:none}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  .grow{flex:1;min-width:0}
+  .x{
+    background:none;border:none;cursor:pointer;font-size:16px;line-height:1;padding:4px 6px;
+    color:#a0968a;border-radius:3px;
+  }
+  .x:hover{color:var(--red);background:#f3e7e3}
+  .money{font-variant-numeric:tabular-nums;font-weight:700}
+  .muted{color:#6c6551}
+  .err{color:var(--red);font-size:13px;font-weight:600;margin-top:8px;min-height:18px}
+  .empty{color:#8d8574;font-size:13px;font-style:italic;padding:10px 2px}
+
+  /* ---------- setup ---------- */
+  .setup-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+  .chiplist{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;background:#f1e9d4;border:1px solid var(--rule);
+    border-radius:999px;padding:5px 6px 5px 12px;font-size:13px;font-weight:600;
+  }
+  .plist{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+  .plist li{display:flex;align-items:center;gap:10px;border:1px solid var(--rule);border-radius:3px;padding:9px 10px 9px 12px;background:#fdfaf0}
+  .seat{font-family:var(--slab);font-weight:900;color:var(--brass-dk);font-size:13px;width:22px}
+  .settings{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .startbar{margin-top:22px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+
+  /* ---------- draft ---------- */
+  .draft-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start;margin-top:20px}
+  .stage{
+    background:linear-gradient(180deg,#12362d,#0c261f);color:var(--cream);
+    border:1px solid #08201b;border-top:4px solid var(--brass);border-radius:4px;
+    padding:22px 20px 20px;box-shadow:0 18px 40px -22px rgba(8,32,27,.9);
+    text-align:center;position:relative;overflow:hidden;
+  }
+  .stage:before{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(ellipse at 50% -10%, rgba(226,194,104,.22), transparent 62%);
+  }
+  .lotmeta{
+    position:relative;font-size:11px;letter-spacing:.26em;text-transform:uppercase;
+    color:var(--brass-lt);font-weight:700;
+  }
+  .lotname{
+    position:relative;font-family:var(--slab);font-weight:900;
+    font-size:clamp(28px,6.6vw,52px);line-height:1.08;margin:10px 0 4px;
+    letter-spacing:-.01em;text-wrap:balance;
+  }
+  .reveal{animation:reveal .42s cubic-bezier(.16,.9,.3,1.1) both}
+  @keyframes reveal{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:none}}
+  .opencall{
+    position:relative;display:inline-flex;align-items:center;gap:9px;margin-top:10px;
+    border:1px dashed rgba(226,194,104,.6);border-radius:999px;padding:8px 16px;
+    font-size:13px;color:rgba(247,241,225,.9)
+  }
+  .opencall b{font-family:var(--slab);color:var(--brass-lt);letter-spacing:.02em}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--brass-lt);animation:pulse 1.3s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1.25)}}
+  .highbid{position:relative;margin-top:14px}
+  .highbid .amt{
+    font-family:var(--slab);font-weight:900;font-size:clamp(34px,8vw,58px);line-height:1;
+    color:var(--brass-lt);text-shadow:0 2px 0 rgba(0,0,0,.35)
+  }
+  .highbid .holder{font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:rgba(247,241,225,.72);margin-top:6px}
+  .highbid .holder b{color:#fff;letter-spacing:.06em}
+
+  .bidbar{
+    position:relative;margin:18px auto 0;max-width:520px;
+    background:rgba(255,253,245,.07);border:1px solid rgba(226,194,104,.34);border-radius:4px;padding:12px;
+  }
+  .stepper{display:flex;gap:8px;align-items:stretch}
+  .stepper button{
+    width:46px;flex:0 0 46px;font-size:20px;font-weight:700;cursor:pointer;
+    background:rgba(247,241,225,.1);color:var(--cream);border:1px solid rgba(226,194,104,.4);border-radius:3px;
+  }
+  .stepper button:hover{background:rgba(226,194,104,.24)}
+  .stepper .amtwrap{position:relative;flex:1}
+  .stepper .cur{
+    position:absolute;left:12px;top:50%;transform:translateY(-50%);
+    font-family:var(--slab);font-weight:900;font-size:20px;color:var(--brass-dk);pointer-events:none
+  }
+  .stepper input{
+    font-family:var(--slab);font-weight:900;font-size:22px;text-align:center;padding:8px 10px 8px 26px;
+    height:100%;background:var(--paper)
+  }
+  .quick{display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+  .quick button{
+    font-size:11px;font-weight:700;letter-spacing:.1em;padding:5px 10px;border-radius:999px;cursor:pointer;
+    background:transparent;color:var(--brass-lt);border:1px solid rgba(226,194,104,.4)
+  }
+  .quick button:hover{background:rgba(226,194,104,.2)}
+  .legalnote{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:rgba(247,241,225,.55);margin-top:9px}
+  .stage .err{color:#ffc9bd}
+
+  .paddles{
+    position:relative;display:grid;gap:10px;margin-top:18px;
+    grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+  }
+  .paddle{
+    background:linear-gradient(#fffdf5,#f2ead5);border:1px solid var(--brass-dk);border-radius:4px;
+    padding:10px;cursor:pointer;text-align:center;color:var(--ink);
+    box-shadow:0 3px 0 rgba(0,0,0,.35);transition:transform .09s ease;
+  }
+  .paddle:hover:not(:disabled){transform:translateY(-3px)}
+  .paddle:active:not(:disabled){transform:translateY(1px);box-shadow:0 0 0 rgba(0,0,0,.35)}
+  .paddle .pname{font-family:var(--slab);font-weight:700;font-size:16px;line-height:1.15;word-break:break-word}
+  .paddle .pbal{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#6c6551;margin-top:3px;font-variant-numeric:tabular-nums}
+  .paddle .pact{
+    margin-top:8px;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;
+    background:var(--ink);color:var(--brass-lt);border-radius:2px;padding:5px 4px
+  }
+  .paddle.onturn{outline:3px solid var(--brass-lt);outline-offset:2px}
+  .paddle.holder{background:linear-gradient(#e9f5ec,#cfe6d5);border-color:var(--ink-3)}
+  .paddle.holder .pact{background:var(--ink-3);color:#eaf7ee}
+  .paddle:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
+  .paddle:disabled .pact{background:#6c6551;color:#e8e2d2}
+
+  .soldrow{position:relative;display:flex;gap:12px;justify-content:center;align-items:center;margin-top:20px;flex-wrap:wrap}
+  .btn-sold{
+    font-family:var(--slab);font-weight:900;font-size:20px;letter-spacing:.28em;padding:16px 34px;
+    background:linear-gradient(#d8b458,var(--brass));color:#1c1607;border:2px solid #fffdf5;
+    border-radius:3px;cursor:pointer;box-shadow:0 4px 0 var(--brass-dk);text-transform:uppercase;
+  }
+  .btn-sold:hover{filter:brightness(1.08)}
+  .btn-sold:active{transform:translateY(3px);box-shadow:0 1px 0 var(--brass-dk)}
+  .btn-sold:disabled{opacity:.3;cursor:not-allowed;box-shadow:none;transform:none}
+  .btn-pass{
+    background:transparent;color:rgba(247,241,225,.7);border:1px solid rgba(247,241,225,.3);
+    border-radius:3px;padding:10px 14px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;cursor:pointer
+  }
+  .btn-pass:hover{background:rgba(247,241,225,.1);color:#fff}
+
+  .bidlog{position:relative;margin-top:16px;border-top:1px solid rgba(226,194,104,.28);padding-top:12px;text-align:left}
+  .bidlog .lg{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:rgba(247,241,225,.5);margin-bottom:8px}
+  .bidlog ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+  .bidlog li{
+    font-size:12px;background:rgba(247,241,225,.08);border:1px solid rgba(226,194,104,.22);
+    border-radius:999px;padding:4px 10px;color:rgba(247,241,225,.85)
+  }
+  .bidlog li b{color:var(--brass-lt);font-variant-numeric:tabular-nums}
+
+  /* ledger */
+  .ledger{position:sticky;top:14px}
+  .ledger .card-bd{padding:10px}
+  .pcard{border:1px solid var(--rule);border-radius:3px;padding:10px;background:#fdfaf0;margin-bottom:8px}
+  .pcard:last-child{margin-bottom:0}
+  .pcard.turn{border-color:var(--brass);box-shadow:inset 3px 0 0 var(--brass)}
+  .pcard .top{display:flex;align-items:baseline;gap:8px}
+  .pcard .nm{font-family:var(--slab);font-weight:700;font-size:15px}
+  .pcard .bal{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:700;color:var(--ink-3)}
+  .pcard .bal.low{color:var(--red)}
+  .wonlist{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:3px}
+  .wonlist li{font-size:12.5px;display:flex;gap:8px;border-top:1px dotted var(--rule);padding-top:3px}
+  .wonlist li span:first-child{flex:1;min-width:0}
+  .wonlist li .c{color:var(--brass-dk);font-weight:700;font-variant-numeric:tabular-nums}
+  .badge{font-size:10px;letter-spacing:.14em;text-transform:uppercase;font-weight:800;color:var(--brass-dk);background:#f3ead3;border:1px solid var(--rule);border-radius:999px;padding:2px 7px}
+  .upnext{margin-top:16px}
+  .upnext ol{margin:8px 0 0;padding-left:20px;font-size:13px;color:#5f5949;display:flex;flex-direction:column;gap:3px}
+
+  /* ---------- scoring / ledger sheets ---------- */
+  .sheet{margin-bottom:16px}
+  .sheet .card-hd{background:linear-gradient(#fffdf5,#eee5cd)}
+  .sheet .who{font-family:var(--slab);font-weight:900;font-size:19px;letter-spacing:0;text-transform:none}
+  .sheet .tot{margin-left:auto;text-align:right}
+  .sheet .tot .n{font-family:var(--slab);font-weight:900;font-size:24px;line-height:1}
+  .sheet .tot .l{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:#6c6551}
+  .lineitem{
+    display:grid;grid-template-columns:1fr 92px 118px;gap:10px;align-items:center;
+    padding:9px 4px;border-bottom:1px dotted var(--rule);
+  }
+  .lineitem:last-child{border-bottom:none}
+  .lineitem .nm{font-weight:600;font-size:15px;word-break:break-word}
+  .lineitem .paid{font-size:12px;color:var(--brass-dk);font-weight:700;letter-spacing:.06em;text-align:right;font-variant-numeric:tabular-nums}
+  .lineitem input{text-align:center;font-family:var(--slab);font-weight:700;font-size:16px;padding:8px}
+  .colhd{display:grid;grid-template-columns:1fr 92px 118px;gap:10px;padding:0 4px 8px;border-bottom:1px solid var(--rule);margin-bottom:4px}
+  .colhd span{font-size:10px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;color:#6c6551}
+  .colhd span+span{text-align:right}
+  .colhd span:last-child{text-align:center}
+  .stickybar{
+    position:sticky;bottom:0;margin-top:18px;background:var(--ink);color:var(--cream);
+    border:1px solid #08201b;border-top:3px solid var(--brass);border-radius:4px;
+    padding:12px 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    box-shadow:0 -8px 24px -18px rgba(8,32,27,.9)
+  }
+  .stickybar .note{font-size:12.5px;color:rgba(247,241,225,.72);max-width:60ch}
+  .stickybar .btn{margin-left:auto}
+
+  /* ---------- synergy ---------- */
+  .syn-form{border:1px solid var(--brass);border-radius:4px;background:#fffbee;padding:14px;margin-bottom:16px}
+  .syn-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .checks{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;border:1px solid var(--rule);border-radius:3px;padding:8px;background:#fff}
+  .checks label{display:flex;gap:9px;align-items:flex-start;font-size:14px;cursor:pointer;padding:4px 2px}
+  .checks input{width:auto;flex:0 0 auto;margin-top:2px;accent-color:var(--ink-3)}
+  .synrow{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--rule);border-radius:3px;background:#fdfaf0;padding:11px 12px;margin-bottom:8px}
+  .synrow .body{flex:1;min-width:0}
+  .synrow .who{font-family:var(--slab);font-weight:700;font-size:15px}
+  .synrow .combo{font-size:13px;color:#5f5949;margin-top:3px;word-break:break-word}
+  .synrow .lbl{font-size:12.5px;font-style:italic;color:var(--brass-dk);margin-top:3px}
+  .synrow .val{width:96px;flex:0 0 96px}
+  .synrow .val input{text-align:center;font-family:var(--slab);font-weight:700}
+
+  /* ---------- results ---------- */
+  .podium{display:flex;flex-direction:column;gap:10px;margin-bottom:24px}
+  .rank{
+    display:flex;align-items:center;gap:14px;background:var(--paper);border:1px solid var(--rule);
+    border-radius:4px;padding:14px 16px;box-shadow:var(--shadow)
+  }
+  .rank .pos{font-family:var(--slab);font-weight:900;font-size:26px;color:#b9b09a;width:44px;text-align:center;flex:0 0 44px}
+  .rank .nm{font-family:var(--slab);font-weight:700;font-size:19px;flex:1;min-width:0;word-break:break-word}
+  .rank .sc{font-family:var(--slab);font-weight:900;font-size:26px;font-variant-numeric:tabular-nums}
+  .rank .sub{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6c6551;margin-top:2px}
+  .rank.win{
+    background:linear-gradient(180deg,#12362d,#0c261f);color:var(--cream);border-color:#08201b;
+    border-left:6px solid var(--brass);padding:20px 18px
+  }
+  .rank.win .pos{color:var(--brass-lt);font-size:32px}
+  .rank.win .nm{font-size:clamp(22px,5vw,30px);font-weight:900}
+  .rank.win .sc{color:var(--brass-lt);font-size:34px}
+  .rank.win .sub{color:rgba(247,241,225,.6)}
+  .stamp{
+    display:inline-block;font-family:var(--slab);font-weight:900;font-size:12px;letter-spacing:.22em;
+    color:#ffd98a;border:2px solid #ffd98a;border-radius:3px;padding:4px 9px;transform:rotate(-4deg);
+    text-transform:uppercase;margin-top:6px
+  }
+  .bd-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .bd .card-bd{padding:12px 16px 16px}
+  .bd table{width:100%;border-collapse:collapse;font-size:13.5px}
+  .bd th{text-align:left;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#6c6551;padding:0 0 6px;border-bottom:1px solid var(--rule)}
+  .bd th+th,.bd td+td{text-align:right;white-space:nowrap}
+  .bd td{padding:5px 0;border-bottom:1px dotted var(--rule);font-variant-numeric:tabular-nums}
+  .bd tr.syn td{color:var(--brass-dk);font-style:italic}
+  .bd tfoot td{font-weight:800;font-size:15px;border-bottom:none;border-top:2px solid var(--ink);padding-top:8px;font-family:var(--slab)}
+  .newgame{display:flex;gap:12px;justify-content:center;margin-top:26px;flex-wrap:wrap}
+  .foot{text-align:center;font-size:12px;color:#8d8574;margin-top:30px}
+  .foot a{color:var(--brass-dk)}
+
+  @media (max-width:900px){
+    .draft-grid,.setup-grid,.syn-grid,.bd-grid{grid-template-columns:1fr}
+    .ledger{position:static}
+    .tagline{display:none}
+  }
+  @media (max-width:520px){
+    .settings{grid-template-columns:1fr}
+    .lineitem,.colhd{grid-template-columns:1fr 64px 92px;gap:8px}
+    .stage{padding:18px 12px 16px}
+    .paddles{grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:8px}
+    .paddle .pname{font-size:15px}
+    .btn-sold{width:100%;font-size:18px;letter-spacing:.2em}
+    .phase-strip{width:100%;margin-left:0}
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const {useState, useReducer, useEffect, useMemo, useRef} = React;
+
+/* ============================ helpers ============================ */
+const uid = () => Math.random().toString(36).slice(2, 10);
+const shuffle = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+const money = (n) => "$" + Math.round(n);
+const pts = (n) => (n > 0 ? "+" + n : String(n));
+const lots = (n) => n + (n === 1 ? " lot" : " lots");
+const PHASES = ["setup", "draft", "scoring", "synergy", "results"];
+
+/* ============================ state ============================ */
+const freshState = (players = []) => ({
+  phase: "setup",
+  players: players.map((p) => ({ id: uid(), name: p.name, budget: 0, won: [] })),
+  pool: [],
+  startingBudget: 100,
+  minBid: 1,
+  revealOrder: [],
+  itemIndex: 0,
+  turnOrder: [],
+  turnIndex: 0,
+  highBid: null,      // {playerId, amount}
+  bidLog: [],         // [{playerId, amount}]
+  passes: [],         // player ids who declared insolvency on the current lot
+  unsold: [],         // [{id,name}]
+  synergies: [],      // [{id, playerId, itemIds, bonus, label}]
+});
+
+function reducer(state, a) {
+  switch (a.type) {
+    case "ADD_PLAYER": {
+      const name = a.name.trim();
+      if (!name) return state;
+      return { ...state, players: [...state.players, { id: uid(), name, budget: 0, won: [] }] };
+    }
+    case "REMOVE_PLAYER":
+      return { ...state, players: state.players.filter((p) => p.id !== a.id) };
+
+    case "ADD_ITEMS": {
+      const names = a.text
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!names.length) return state;
+      return { ...state, pool: [...state.pool, ...names.map((n) => ({ id: uid(), name: n }))] };
+    }
+    case "REMOVE_ITEM":
+      return { ...state, pool: state.pool.filter((i) => i.id !== a.id) };
+    case "CLEAR_POOL":
+      return { ...state, pool: [] };
+
+    case "SET_BUDGET":
+      return { ...state, startingBudget: a.value };
+    case "SET_MIN_BID":
+      return { ...state, minBid: a.value };
+
+    case "START": {
+      const budget = Math.max(1, Math.round(num(state.startingBudget)));
+      const minBid = Math.max(1, Math.round(num(state.minBid)));
+      return {
+        ...state,
+        phase: "draft",
+        startingBudget: budget,
+        minBid: minBid,
+        players: state.players.map((p) => ({ ...p, budget, won: [] })),
+        revealOrder: shuffle(state.pool),
+        turnOrder: shuffle(state.players.map((p) => p.id)),
+        itemIndex: 0,
+        turnIndex: 0,
+        highBid: null,
+        bidLog: [],
+        passes: [],
+        unsold: [],
+        synergies: [],
+      };
+    }
+
+    case "BID": {
+      const amount = Math.round(num(a.amount));
+      const p = state.players.find((x) => x.id === a.playerId);
+      if (!p) return state;
+      const floor = state.highBid ? state.highBid.amount + 1 : state.minBid;
+      if (amount < floor || amount > p.budget) return state;
+      if (!state.highBid && a.playerId !== state.turnOrder[state.turnIndex]) return state;
+      return {
+        ...state,
+        highBid: { playerId: a.playerId, amount },
+        bidLog: [...state.bidLog, { playerId: a.playerId, amount }],
+      };
+    }
+
+    case "SOLD": {
+      if (!state.highBid) return state;
+      const item = state.revealOrder[state.itemIndex];
+      const { playerId, amount } = state.highBid;
+      const players = state.players.map((p) =>
+        p.id === playerId
+          ? { ...p, budget: p.budget - amount, won: [...p.won, { id: item.id, name: item.name, cost: amount, points: "" }] }
+          : p
+      );
+      const nextIndex = state.itemIndex + 1;
+      const done = nextIndex >= state.revealOrder.length;
+      return {
+        ...state,
+        players,
+        itemIndex: nextIndex,
+        turnIndex: (state.turnIndex + 1) % state.turnOrder.length,
+        highBid: null,
+        bidLog: [],
+        passes: [],
+        phase: done ? "scoring" : "draft",
+      };
+    }
+
+    /* on-turn player physically cannot meet the minimum — hand the open to the next seat */
+    case "CANNOT_OPEN": {
+      const passes = [...new Set([...state.passes, state.turnOrder[state.turnIndex]])];
+      const everyoneBroke = passes.length >= state.turnOrder.length;
+      if (!everyoneBroke) {
+        return { ...state, passes, turnIndex: (state.turnIndex + 1) % state.turnOrder.length };
+      }
+      const item = state.revealOrder[state.itemIndex];
+      const nextIndex = state.itemIndex + 1;
+      return {
+        ...state,
+        unsold: [...state.unsold, item],
+        itemIndex: nextIndex,
+        turnIndex: (state.turnIndex + 1) % state.turnOrder.length,
+        passes: [],
+        highBid: null,
+        bidLog: [],
+        phase: nextIndex >= state.revealOrder.length ? "scoring" : "draft",
+      };
+    }
+
+    case "SET_POINTS":
+      return {
+        ...state,
+        players: state.players.map((p) =>
+          p.id !== a.playerId
+            ? p
+            : { ...p, won: p.won.map((it) => (it.id === a.itemId ? { ...it, points: a.value } : it)) }
+        ),
+      };
+
+    case "ADD_SYNERGY":
+      return {
+        ...state,
+        synergies: [
+          ...state.synergies,
+          { id: uid(), playerId: a.playerId, itemIds: a.itemIds, bonus: a.bonus, label: a.label },
+        ],
+      };
+    case "UPDATE_SYNERGY":
+      return {
+        ...state,
+        synergies: state.synergies.map((s) => (s.id === a.id ? { ...s, ...a.patch } : s)),
+      };
+    case "REMOVE_SYNERGY":
+      return { ...state, synergies: state.synergies.filter((s) => s.id !== a.id) };
+
+    case "GOTO":
+      return { ...state, phase: a.phase };
+
+    case "NEW_GAME": {
+      const s = freshState(state.players.map((p) => ({ name: p.name })));
+      return { ...s, startingBudget: state.startingBudget, minBid: state.minBid };
+    }
+    case "HARD_RESET":
+      return freshState();
+    default:
+      return state;
+  }
+}
+
+/* ============================ scoring math ============================ */
+const baseScore = (p) => p.won.reduce((t, it) => t + num(it.points), 0);
+const synScore = (p, synergies) =>
+  synergies.filter((s) => s.playerId === p.id).reduce((t, s) => t + num(s.bonus), 0);
+const totalScore = (p, synergies) => baseScore(p) + synScore(p, synergies);
+
+/* ============================ chrome ============================ */
+function Masthead({ phase }) {
+  const labels = { setup: "Setup", draft: "Draft", scoring: "Scoring", synergy: "Synergy", results: "Results" };
+  const i = PHASES.indexOf(phase);
+  return (
+    <header className="masthead">
+      <div className="inner">
+        <div className="logo">The <span className="amp">Draft</span></div>
+        <div className="tagline">Lots · Paddles · Ledgers</div>
+        <nav className="phase-strip">
+          {PHASES.map((p, idx) => (
+            <span key={p} className={"phase-pip " + (idx === i ? "now" : idx < i ? "done" : "")}>
+              {labels[p]}
+            </span>
+          ))}
+        </nav>
+      </div>
+    </header>
+  );
+}
+
+/* ============================ setup ============================ */
+function SetupScreen({ state, dispatch }) {
+  const [pname, setPname] = useState("");
+  const [itemText, setItemText] = useState("");
+  const [err, setErr] = useState("");
+  const pRef = useRef(null);
+
+  const addPlayer = () => {
+    if (!pname.trim()) return;
+    dispatch({ type: "ADD_PLAYER", name: pname });
+    setPname("");
+    pRef.current && pRef.current.focus();
+  };
+  const addItems = () => {
+    if (!itemText.trim()) return;
+    dispatch({ type: "ADD_ITEMS", text: itemText });
+    setItemText("");
+  };
+  const start = () => {
+    if (state.players.length < 2) return setErr("You need at least 2 players.");
+    if (state.pool.length < 1) return setErr("Add at least one item to the pool.");
+    if (num(state.startingBudget) < num(state.minBid)) return setErr("Budget must be at least the minimum bid.");
+    setErr("");
+    dispatch({ type: "START" });
+  };
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">Catalogue the lots</h1>
+      <p className="sect-sub">
+        Pool your names, items, or terrible ideas. Everything gets auctioned off one lot at a time — then the
+        group decides, out loud, what any of it was actually worth.
+      </p>
+
+      <div className="setup-grid">
+        <section className="card">
+          <div className="card-hd">
+            <h2>Bidders</h2>
+            <span className="hint">{state.players.length} seated</span>
+          </div>
+          <div className="card-bd">
+            <label className="label" htmlFor="pn">Add a player</label>
+            <div className="row">
+              <input
+                id="pn" ref={pRef} className="grow" placeholder="Name…" value={pname}
+                onChange={(e) => setPname(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addPlayer()}
+              />
+              <button className="btn" onClick={addPlayer}>Seat</button>
+            </div>
+            {state.players.length === 0 ? (
+              <p className="empty">No bidders yet. Two minimum.</p>
+            ) : (
+              <ul className="plist">
+                {state.players.map((p, i) => (
+                  <li key={p.id}>
+                    <span className="seat slab">{String(i + 1).padStart(2, "0")}</span>
+                    <span className="grow" style={{ fontWeight: 600 }}>{p.name}</span>
+                    <button className="x" title="Remove" onClick={() => dispatch({ type: "REMOVE_PLAYER", id: p.id })}>✕</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="card-hd">
+            <h2>The Pool</h2>
+            <span className="hint">{state.pool.length} lots</span>
+          </div>
+          <div className="card-bd">
+            <label className="label" htmlFor="it">Add items — one per line, or comma separated</label>
+            <textarea
+              id="it" placeholder={"Sean Connery\nA lightly used trampoline, Tuesdays"}
+              value={itemText} onChange={(e) => setItemText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) addItems(); }}
+            />
+            <div className="row" style={{ marginTop: 10 }}>
+              <button className="btn" onClick={addItems}>Add to pool</button>
+              {state.pool.length > 0 && (
+                <button className="btn btn-ghost" onClick={() => dispatch({ type: "CLEAR_POOL" })}>Clear pool</button>
+              )}
+            </div>
+            {state.pool.length === 0 ? (
+              <p className="empty">Empty pool. Paste a list — it splits on newlines and commas.</p>
+            ) : (
+              <div className="chiplist">
+                {state.pool.map((it) => (
+                  <span className="chip" key={it.id}>
+                    {it.name}
+                    <button className="x" title="Remove" onClick={() => dispatch({ type: "REMOVE_ITEM", id: it.id })}>✕</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd">
+          <h2>House Rules</h2>
+          <span className="hint">Locked once the gavel drops</span>
+        </div>
+        <div className="card-bd">
+          <div className="settings">
+            <div>
+              <label className="label" htmlFor="bud">Starting budget per player</label>
+              <input id="bud" type="number" min="1" value={state.startingBudget}
+                onChange={(e) => dispatch({ type: "SET_BUDGET", value: e.target.value })} />
+            </div>
+            <div>
+              <label className="label" htmlFor="mb">Minimum opening bid</label>
+              <input id="mb" type="number" min="1" value={state.minBid}
+                onChange={(e) => dispatch({ type: "SET_MIN_BID", value: e.target.value })} />
+            </div>
+          </div>
+          <div className="startbar">
+            <button className="btn btn-lg" onClick={start}>Shuffle &amp; Start</button>
+            <span className="muted" style={{ fontSize: 13, maxWidth: "44ch" }}>
+              Shuffles the lot order <em>and</em> the seating order — independently. Whose turn it is has nothing
+              to do with what comes up.
+            </span>
+          </div>
+          <div className="err">{err}</div>
+        </div>
+      </section>
+      <p className="foot">
+        Everything lives on this device. Pass it around, or project it.
+        {" · "}<a href="index.html">Play across phones instead</a>
+      </p>
+    </div>
+  );
+}
+
+/* ============================ draft ============================ */
+function DraftScreen({ state, dispatch }) {
+  const { players, revealOrder, itemIndex, turnOrder, turnIndex, highBid, minBid, bidLog, passes } = state;
+  const item = revealOrder[itemIndex];
+  const onTurnId = turnOrder[turnIndex];
+  const onTurn = players.find((p) => p.id === onTurnId);
+  const opened = !!highBid;
+  const floor = opened ? highBid.amount + 1 : minBid;
+  const byId = (id) => players.find((p) => p.id === id);
+
+  const [amount, setAmount] = useState(String(floor));
+  const [err, setErr] = useState("");
+
+  // keep the ticket in step with the auction
+  useEffect(() => { setAmount(String(floor)); setErr(""); }, [floor, itemIndex]);
+
+  if (!item) return null;
+
+  const placeBid = (playerId) => {
+    const p = byId(playerId);
+    const amt = Math.round(num(amount));
+    if (!opened && playerId !== onTurnId) return setErr(`${onTurn.name} has to open this lot first.`);
+    if (amt < floor) return setErr(opened ? `Raise must beat ${money(highBid.amount)}.` : `Opening bid must be at least ${money(minBid)}.`);
+    if (amt > p.budget) return setErr(`${p.name} only has ${money(p.budget)} left.`);
+    setErr("");
+    dispatch({ type: "BID", playerId, amount: amt });
+  };
+
+  const bump = (n) => setAmount(String(Math.max(floor, Math.round(num(amount)) + n)));
+  const richest = Math.max(...players.map((p) => p.budget));
+  const openerStuck = !opened && onTurn.budget < minBid;
+
+  return (
+    <div className="wrap">
+      <div className="draft-grid">
+        <section className="stage">
+          <div className="lotmeta">
+            Lot {String(itemIndex + 1).padStart(2, "0")} of {String(revealOrder.length).padStart(2, "0")}
+            {" · "}{revealOrder.length - itemIndex - 1} still to come
+          </div>
+          <h1 className="lotname reveal" key={item.id}>{item.name}</h1>
+
+          {!opened ? (
+            <>
+              <div className="opencall">
+                <span className="dot" />
+                <span>
+                  <b>{onTurn.name}</b>{openerStuck
+                    ? ` can't cover the ${money(minBid)} minimum — hand the open on`
+                    : ` opens this one — no passing, minimum ${money(minBid)}`}
+                </span>
+              </div>
+              {passes.length > 0 && (
+                <div className="legalnote">
+                  Open handed on: {passes.map((id) => byId(id).name).join(", ")} can't cover the minimum
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="highbid">
+              <div className="amt">{money(highBid.amount)}</div>
+              <div className="holder">Standing bid — <b>{byId(highBid.playerId).name}</b></div>
+            </div>
+          )}
+
+          <div className="bidbar">
+            <div className="stepper">
+              <button onClick={() => bump(-1)} aria-label="Lower bid">–</button>
+              <div className="amtwrap">
+                <span className="cur">$</span>
+                <input
+                  type="number" value={amount} min={floor}
+                  onChange={(e) => setAmount(e.target.value)}
+                  aria-label="Bid amount"
+                />
+              </div>
+              <button onClick={() => bump(1)} aria-label="Raise bid">+</button>
+            </div>
+            <div className="quick">
+              <button onClick={() => setAmount(String(floor))}>{opened ? "Min raise" : "Open at min"} {money(floor)}</button>
+              <button onClick={() => bump(5)}>+5</button>
+              <button onClick={() => bump(10)}>+10</button>
+              <button onClick={() => bump(25)}>+25</button>
+              {richest > floor && <button onClick={() => setAmount(String(richest))}>All in {money(richest)}</button>}
+            </div>
+            <div className="legalnote">
+              {opened
+                ? `Floor is open — anyone can raise, including ${byId(highBid.playerId).name}. Next legal bid ${money(floor)}.`
+                : `Bidding locked to ${onTurn.name} until the lot is opened.`}
+            </div>
+            <div className="err">{err}</div>
+          </div>
+
+          <div className="paddles">
+            {players.map((p) => {
+              const locked = !opened && p.id !== onTurnId;
+              const broke = p.budget < floor;
+              const isHolder = opened && highBid.playerId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  className={"paddle" + (p.id === onTurnId && !opened ? " onturn" : "") + (isHolder ? " holder" : "")}
+                  disabled={locked || broke}
+                  onClick={() => placeBid(p.id)}
+                >
+                  <div className="pname">{p.name}</div>
+                  <div className="pbal">{money(p.budget)} left · {p.won.length} won</div>
+                  <div className="pact">
+                    {broke ? "Can't afford" : locked ? "Locked" : isHolder ? "Raise self" : opened ? "Raise" : "Open"}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="soldrow">
+            <button className="btn-sold" disabled={!opened} onClick={() => dispatch({ type: "SOLD" })}>
+              {opened ? `Sold — ${byId(highBid.playerId).name}` : "Sold"}
+            </button>
+            {openerStuck && (
+              <button className="btn-pass" onClick={() => dispatch({ type: "CANNOT_OPEN" })}>
+                {onTurn.name} is broke — hand the open on
+              </button>
+            )}
+          </div>
+
+          {bidLog.length > 0 && (
+            <div className="bidlog">
+              <div className="lg">Bidding on this lot</div>
+              <ul>
+                {bidLog.map((b, i) => (
+                  <li key={i}>{byId(b.playerId).name} <b>{money(b.amount)}</b></li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+
+        <aside className="ledger">
+          <div className="card">
+            <div className="card-hd">
+              <h2>The Book</h2>
+              <span className="hint">Order of opening</span>
+            </div>
+            <div className="card-bd">
+              {turnOrder.map((id, i) => {
+                const p = byId(id);
+                return (
+                  <div key={id} className={"pcard" + (id === onTurnId ? " turn" : "")}>
+                    <div className="top">
+                      <span className="nm">{p.name}</span>
+                      {id === onTurnId && <span className="badge">opens</span>}
+                      <span className={"bal" + (p.budget < state.minBid ? " low" : "")}>{money(p.budget)}</span>
+                    </div>
+                    {p.won.length === 0 ? (
+                      <div className="empty" style={{ padding: "4px 0 0" }}>nothing won yet</div>
+                    ) : (
+                      <ul className="wonlist">
+                        {p.won.map((it) => (
+                          <li key={it.id}><span>{it.name}</span><span className="c">{money(it.cost)}</span></li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
+              {revealOrder.length - itemIndex - 1 > 0 && (
+                <div className="upnext">
+                  <span className="label">Lots remaining · order hidden</span>
+                  <p className="muted" style={{ fontSize: 13, margin: "4px 0 0" }}>
+                    {revealOrder.length - itemIndex - 1} sealed. Revealed one at a time.
+                  </p>
+                </div>
+              )}
+              {state.unsold.length > 0 && (
+                <div className="upnext">
+                  <span className="label">Passed lots</span>
+                  <p className="muted" style={{ fontSize: 13, margin: "4px 0 0" }}>{state.unsold.map((i) => i.name).join(", ")}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ scoring ============================ */
+function ScoringScreen({ state, dispatch }) {
+  const { players, synergies } = state;
+  const scored = players.reduce((n, p) => n + p.won.filter((it) => String(it.points).trim() !== "").length, 0);
+  const totalItems = players.reduce((n, p) => n + p.won.length, 0);
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">Appraisal</h1>
+      <p className="sect-sub">
+        Out loud, together: what is each lot actually worth? Anybody can set or argue any number — negatives
+        included. Nothing here is private.
+      </p>
+
+      {players.map((p) => (
+        <section className="card sheet" key={p.id}>
+          <div className="card-hd">
+            <h2 className="who slab">{p.name}</h2>
+            <span className="hint">{lots(p.won.length)} · {money(state.startingBudget - p.budget)} spent · {money(p.budget)} unspent</span>
+            <div className="tot">
+              <div className="n slab">{pts(baseScore(p))}</div>
+              <div className="l">base</div>
+            </div>
+          </div>
+          <div className="card-bd">
+            {p.won.length === 0 ? (
+              <p className="empty">Won nothing. Bold strategy.</p>
+            ) : (
+              <>
+                <div className="colhd"><span>Lot</span><span>Paid</span><span>Points</span></div>
+                {p.won.map((it) => (
+                  <div className="lineitem" key={it.id}>
+                    <div className="nm">{it.name}</div>
+                    <div className="paid">{money(it.cost)}</div>
+                    <input
+                      type="number" value={it.points} placeholder="0"
+                      aria-label={`Points for ${it.name}`}
+                      onChange={(e) => dispatch({ type: "SET_POINTS", playerId: p.id, itemId: it.id, value: e.target.value })}
+                    />
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </section>
+      ))}
+
+      {state.unsold.length > 0 && (
+        <p className="muted" style={{ fontSize: 13 }}>
+          Unsold lots (nobody could cover the minimum): {state.unsold.map((i) => i.name).join(", ")}
+        </p>
+      )}
+
+      <div className="stickybar">
+        <div className="note">
+          {scored} of {totalItems} lots appraised. Totals update live — argue freely, then lock it in.
+        </div>
+        <button className="btn" onClick={() => dispatch({ type: "GOTO", phase: "synergy" })}>Lock scores</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ synergy ============================ */
+function SynergyScreen({ state, dispatch }) {
+  const { players, synergies } = state;
+  const eligible = players.filter((p) => p.won.length >= 2);
+  const [open, setOpen] = useState(false);
+  const [playerId, setPlayerId] = useState(eligible[0] ? eligible[0].id : "");
+  const [picked, setPicked] = useState([]);
+  const [bonus, setBonus] = useState("");
+  const [label, setLabel] = useState("");
+  const [err, setErr] = useState("");
+
+  const sel = players.find((p) => p.id === playerId);
+  const toggle = (id) => setPicked((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+  const reset = () => { setPicked([]); setBonus(""); setLabel(""); setErr(""); };
+
+  const submit = () => {
+    if (!sel) return setErr("Pick a player.");
+    if (picked.length < 2) return setErr("A synergy needs at least 2 items.");
+    if (String(bonus).trim() === "") return setErr("Enter a bonus value.");
+    dispatch({ type: "ADD_SYNERGY", playerId, itemIds: picked, bonus, label: label.trim() });
+    reset();
+    setOpen(false);
+  };
+
+  const itemName = (pid, iid) => {
+    const p = players.find((x) => x.id === pid);
+    const it = p && p.won.find((x) => x.id === iid);
+    return it ? it.name : "—";
+  };
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">Synergies</h1>
+      <p className="sect-sub">
+        Some collections are worth more than their parts. Nominate a combo on one player's list, argue for a
+        bonus, and write down why.
+      </p>
+
+      {!open ? (
+        <button className="btn btn-lg" onClick={() => { setOpen(true); reset(); }} disabled={eligible.length === 0}>
+          + Add synergy bonus
+        </button>
+      ) : (
+        <div className="syn-form">
+          <div className="syn-grid">
+            <div>
+              <label className="label" htmlFor="sp">Player</label>
+              <select id="sp" value={playerId} onChange={(e) => { setPlayerId(e.target.value); setPicked([]); }}>
+                {eligible.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name} ({p.won.length} lots)</option>
+                ))}
+              </select>
+              <div style={{ marginTop: 14 }}>
+                <label className="label" htmlFor="sb">Bonus points</label>
+                <input id="sb" type="number" placeholder="e.g. 12 or -5" value={bonus} onChange={(e) => setBonus(e.target.value)} />
+              </div>
+              <div style={{ marginTop: 14 }}>
+                <label className="label" htmlFor="sl">Reason (optional)</label>
+                <input id="sl" placeholder="“the entire 1997 Bulls bench”" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <label className="label">Combine 2 or more of their lots</label>
+              <div className="checks">
+                {sel && sel.won.map((it) => (
+                  <label key={it.id}>
+                    <input type="checkbox" checked={picked.includes(it.id)} onChange={() => toggle(it.id)} />
+                    <span>{it.name} <span className="muted">· {pts(num(it.points))} pts</span></span>
+                  </label>
+                ))}
+              </div>
+              <div className="row" style={{ marginTop: 12 }}>
+                <button className="btn" onClick={submit}>Add bonus</button>
+                <button className="btn btn-ghost" onClick={() => { setOpen(false); reset(); }}>Cancel</button>
+              </div>
+              <div className="err">{err}</div>
+            </div>
+          </div>
+        </div>
+      )}
+      {eligible.length === 0 && <p className="empty">No player won 2+ lots, so there's nothing to combine.</p>}
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd">
+          <h2>Nominated combos</h2>
+          <span className="hint">{synergies.length} on the board</span>
+        </div>
+        <div className="card-bd">
+          {synergies.length === 0 ? (
+            <p className="empty">None yet.</p>
+          ) : (
+            synergies.map((s) => {
+              const p = players.find((x) => x.id === s.playerId);
+              return (
+                <div className="synrow" key={s.id}>
+                  <div className="body">
+                    <div className="who slab">{p ? p.name : "—"}</div>
+                    <div className="combo">{s.itemIds.map((iid) => itemName(s.playerId, iid)).join("  +  ")}</div>
+                    {s.label && <div className="lbl">“{s.label}”</div>}
+                  </div>
+                  <div className="val">
+                    <input type="number" value={s.bonus} aria-label="Bonus points"
+                      onChange={(e) => dispatch({ type: "UPDATE_SYNERGY", id: s.id, patch: { bonus: e.target.value } })} />
+                  </div>
+                  <button className="x" title="Remove" onClick={() => dispatch({ type: "REMOVE_SYNERGY", id: s.id })}>✕</button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd"><h2>Live standings</h2><span className="hint">base + synergy</span></div>
+        <div className="card-bd">
+          {[...players].sort((a, b) => totalScore(b, synergies) - totalScore(a, synergies)).map((p) => (
+            <div className="lineitem" key={p.id} style={{ gridTemplateColumns: "1fr auto auto" }}>
+              <div className="nm">{p.name}</div>
+              <div className="paid" style={{ paddingRight: 12 }}>{pts(baseScore(p))} base · {pts(synScore(p, synergies))} syn</div>
+              <div className="slab" style={{ fontWeight: 900, fontSize: 20, minWidth: 60, textAlign: "right" }}>
+                {pts(totalScore(p, synergies))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="stickybar">
+        <div className="note">Bonuses stay editable until you finish. Then the gavel comes down for good.</div>
+        <button className="btn" onClick={() => dispatch({ type: "GOTO", phase: "results" })}>Finish game</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ results ============================ */
+function ResultsScreen({ state, dispatch }) {
+  const { players, synergies } = state;
+  const ranked = [...players].sort((a, b) => totalScore(b, synergies) - totalScore(a, synergies));
+  const top = ranked.length ? totalScore(ranked[0], synergies) : 0;
+  const winners = ranked.filter((p) => totalScore(p, synergies) === top);
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">Final Gavel</h1>
+      <p className="sect-sub">
+        {winners.length > 1
+          ? `A ${winners.length}-way tie at ${pts(top)}. Settle it however you like.`
+          : `${winners[0] ? winners[0].name : "Nobody"} takes the house.`}
+      </p>
+
+      <div className="podium">
+        {ranked.map((p, i) => {
+          const t = totalScore(p, synergies);
+          const isWin = t === top;
+          return (
+            <div className={"rank" + (isWin ? " win" : "")} key={p.id}>
+              <div className="pos slab">{i + 1}</div>
+              <div className="nm">
+                {p.name}
+                <div className="sub">{lots(p.won.length)} · {money(state.startingBudget - p.budget)} spent · {money(p.budget)} unspent</div>
+                {isWin && <div className="stamp">Sold to the winner</div>}
+              </div>
+              <div style={{ textAlign: "right" }}>
+                <div className="sc slab">{pts(t)}</div>
+                <div className="sub">{pts(baseScore(p))} + {pts(synScore(p, synergies))} syn</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="bd-grid">
+        {ranked.map((p) => {
+          const mine = synergies.filter((s) => s.playerId === p.id);
+          return (
+            <section className="card bd" key={p.id}>
+              <div className="card-hd"><h2 className="who slab">{p.name}</h2></div>
+              <div className="card-bd">
+                <table>
+                  <thead>
+                    <tr><th>Lot</th><th>Paid</th><th>Points</th></tr>
+                  </thead>
+                  <tbody>
+                    {p.won.length === 0 && <tr><td colSpan="3" className="muted">No lots won.</td></tr>}
+                    {p.won.map((it) => (
+                      <tr key={it.id}>
+                        <td>{it.name}</td>
+                        <td style={{ color: "#8a6c1d", fontWeight: 700 }}>{money(it.cost)}</td>
+                        <td>{pts(num(it.points))}</td>
+                      </tr>
+                    ))}
+                    {mine.map((s) => (
+                      <tr className="syn" key={s.id}>
+                        <td>
+                          {s.label ? s.label + " — " : "Synergy — "}
+                          {s.itemIds.map((iid) => {
+                            const it = p.won.find((x) => x.id === iid);
+                            return it ? it.name : "—";
+                          }).join(" + ")}
+                        </td>
+                        <td>—</td>
+                        <td>{pts(num(s.bonus))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td>Total</td>
+                      <td>{money(state.startingBudget - p.budget)}</td>
+                      <td>{pts(totalScore(p, synergies))}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      <div className="newgame">
+        <button className="btn btn-lg" onClick={() => dispatch({ type: "NEW_GAME" })}>
+          New game — keep these players
+        </button>
+        <button className="btn btn-ghost" onClick={() => dispatch({ type: "HARD_RESET" })}>Start from scratch</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ app ============================ */
+const KEY = "the-draft-v1";
+
+function App() {
+  const [state, dispatch] = useReducer(reducer, null, () => {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && PHASES.includes(parsed.phase)) return { ...freshState(), ...parsed };
+      }
+    } catch (e) {}
+    return freshState();
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  }, [state]);
+
+  useEffect(() => { window.scrollTo(0, 0); }, [state.phase]);
+
+  return (
+    <>
+      <Masthead phase={state.phase} />
+      {state.phase === "setup" && <SetupScreen state={state} dispatch={dispatch} />}
+      {state.phase === "draft" && <DraftScreen state={state} dispatch={dispatch} />}
+      {state.phase === "scoring" && <ScoringScreen state={state} dispatch={dispatch} />}
+      {state.phase === "synergy" && <SynergyScreen state={state} dispatch={dispatch} />}
+      {state.phase === "results" && <ResultsScreen state={state} dispatch={dispatch} />}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
