@@ -190,6 +190,17 @@ begin
     return json_build_object('ok', false, 'reason', 'bad_input');
   end if;
 
+  -- Once a game is over it is just a pile of people's names sitting in a table,
+  -- so opening a new room is the moment to take out the bin. Everything hangs
+  -- off games with `on delete cascade`, so this one line clears the players,
+  -- items, bids and synergies too, and frees the room code for reuse.
+  --
+  -- `updated_at` tracks last activity. It sits at creation time until the draft
+  -- starts, so a lobby someone opened and wandered away from ages out as well.
+  -- Twelve hours is well clear of any real session, including one that runs long
+  -- or picks up the next morning.
+  delete from games where updated_at < now() - interval '12 hours';
+
   loop
     v_code := gen_room_code();
     exit when not exists (select 1 from games where code = v_code);
