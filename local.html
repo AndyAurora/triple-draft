@@ -66,7 +66,8 @@
     padding:12px 16px;border-bottom:1px solid var(--rule);background:linear-gradient(#fffdf5,#f4ecd8);
   }
   .card-hd h2{font-family:var(--slab);font-weight:700;font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0}
-  .card-hd .hint{font-size:12px;color:#6c6551;margin-left:auto}
+  .hint{font-size:12px;color:#6c6551}
+  .card-hd .hint{margin-left:auto}
   .card-bd{padding:16px}
   .sect-title{
     font-family:var(--slab);font-weight:900;font-size:clamp(22px,4.6vw,34px);
@@ -235,7 +236,7 @@
   @keyframes armin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
   .confirmbox .cq{font-size:14px;line-height:1.45;color:rgba(247,241,225,.9);text-align:center;max-width:34ch}
   .confirmbox .cq b{color:var(--brass-lt)}
-  .confirmbox .crow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+  .crow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 
   .bidlog{position:relative;margin-top:16px;border-top:1px solid rgba(226,194,104,.28);padding-top:12px;text-align:left}
   .bidlog .lg{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:rgba(247,241,225,.5);margin-bottom:8px}
@@ -390,6 +391,7 @@ const freshState = (players = []) => ({
   pool: [],
   startingBudget: 100,
   minBid: 1,
+  maxLots: 0,         // 0 = no limit
   revealOrder: [],
   itemIndex: 0,
   turnOrder: [],
@@ -400,35 +402,48 @@ const freshState = (players = []) => ({
   synergies: [],      // [{id, playerId, itemIds, bonus, label}]
 });
 
-/* Budgets only ever go down, so the moment a player can't cover the minimum
-   they are finished bidding for the rest of the game. Rather than handing them
-   an open they can't legally answer, the open steps over them.
+/* A player is full once they hold their allowance of lots. maxLots = 0 means no
+   allowance was set, so nobody is ever full — which is what every game gets by
+   default. */
+const rosterFull = (state, p) => state.maxLots > 0 && p.won.length >= state.maxLots;
 
-   If nobody can cover the minimum, no remaining lot can ever be opened, so the
-   rest go unsold and the room moves on to appraisal instead of deadlocking. */
+/* Budgets only ever go down and rosters only ever fill up, so either one retires
+   a player for good. Rather than handing them an open they can't legally answer,
+   the open steps over them.
+
+   If nobody can open but somebody still has room on their roster, the lot isn't
+   dead — it's there to be given away. So the draft stays put with no opener and
+   the board says so, rather than dumping the rest of the pool. Only when nobody
+   can bid *and* nobody can receive does the room move on by itself. */
 const advanceOpen = (state) => {
-  const solvent = (id) => {
-    const p = state.players.find((x) => x.id === id);
-    return !!p && p.budget >= state.minBid;
+  const byId = (id) => state.players.find((x) => x.id === id);
+  const canOpen = (id) => {
+    const p = byId(id);
+    return !!p && p.budget >= state.minBid && !rosterFull(state, p);
   };
 
-  if (state.turnOrder.some(solvent)) {
+  if (state.turnOrder.some(canOpen)) {
     let t = state.turnIndex;
-    for (let hops = 0; hops < state.turnOrder.length && !solvent(state.turnOrder[t]); hops++) {
+    for (let hops = 0; hops < state.turnOrder.length && !canOpen(state.turnOrder[t]); hops++) {
       t = (t + 1) % state.turnOrder.length;
     }
     return { ...state, turnIndex: t };
   }
 
-  return {
-    ...state,
-    unsold: [...state.unsold, ...state.revealOrder.slice(state.itemIndex)],
-    itemIndex: state.revealOrder.length,
-    highBid: null,
-    bidLog: [],
-    phase: "scoring",
-  };
+  if (state.players.some((p) => !rosterFull(state, p))) return state;
+
+  return dumpRest(state);
 };
+
+/* Everything left in the pool goes unsold and the room moves to appraisal. */
+const dumpRest = (state) => ({
+  ...state,
+  unsold: [...state.unsold, ...state.revealOrder.slice(state.itemIndex)],
+  itemIndex: state.revealOrder.length,
+  highBid: null,
+  bidLog: [],
+  phase: "scoring",
+});
 
 function reducer(state, a) {
   switch (a.type) {
@@ -457,6 +472,8 @@ function reducer(state, a) {
       return { ...state, startingBudget: a.value };
     case "SET_MIN_BID":
       return { ...state, minBid: a.value };
+    case "SET_MAX_LOTS":
+      return { ...state, maxLots: a.value };
 
     case "START": {
       const budget = Math.max(1, Math.round(num(state.startingBudget)));
@@ -467,6 +484,7 @@ function reducer(state, a) {
         phase: "draft",
         startingBudget: budget,
         minBid: minBid,
+        maxLots: Math.max(0, Math.round(num(state.maxLots))),
         players: state.players.map((p) => ({ ...p, budget, won: [] })),
         revealOrder: shuffle(state.pool),
         turnOrder: shuffle(state.players.map((p) => p.id)),
@@ -485,6 +503,7 @@ function reducer(state, a) {
       if (!p) return state;
       const floor = state.highBid ? state.highBid.amount + 1 : state.minBid;
       if (amount < floor || amount > p.budget) return state;
+      if (rosterFull(state, p)) return state;
       if (!state.highBid && a.playerId !== state.turnOrder[state.turnIndex]) return state;
       return {
         ...state,
@@ -517,6 +536,56 @@ function reducer(state, a) {
       return advanceOpen(next);
     }
 
+    /* The room's override on the current lot: hand it to someone for nothing
+       (a.playerId), or bin it because nobody wants it (a.playerId null).
+
+       Free means free. No budget moves at all, including the standing high
+       bidder's — a bid never costs anything until the gavel, so a bid this
+       overrides simply evaporates rather than being charged. The roster cap
+       still applies, because a gift is the one way a full player could
+       otherwise end up over their allowance. */
+    case "GIVE": {
+      const item = state.revealOrder[state.itemIndex];
+      if (!item) return state;
+
+      let players = state.players;
+      let unsold = state.unsold;
+
+      if (a.playerId) {
+        const target = state.players.find((p) => p.id === a.playerId);
+        if (!target || rosterFull(state, target)) return state;
+        players = state.players.map((p) =>
+          p.id !== a.playerId
+            ? p
+            : { ...p, won: [...p.won, { id: item.id, name: item.name, cost: 0, points: "" }] }
+        );
+      } else {
+        unsold = [...unsold, item];
+      }
+
+      const nextIndex = state.itemIndex + 1;
+      const next = {
+        ...state,
+        players,
+        unsold,
+        itemIndex: nextIndex,
+        turnIndex: (state.turnIndex + 1) % state.turnOrder.length,
+        highBid: null,
+        bidLog: [],
+      };
+      if (nextIndex >= state.revealOrder.length) return { ...next, phase: "scoring" };
+      // the gift may have just filled that player's roster
+      return advanceOpen(next);
+    }
+
+    /* Calling the draft early. This used to happen by itself the moment nobody
+       could cover the minimum, but that now fights the whole point of GIVE —
+       the room being out of money is exactly when you want to hand the
+       leftovers out. So the ending is a deliberate call instead, and it is one
+       tap rather than binning every remaining lot one at a time. */
+    case "END_DRAFT":
+      return dumpRest(state);
+
     case "SET_POINTS":
       return {
         ...state,
@@ -548,7 +617,7 @@ function reducer(state, a) {
 
     case "NEW_GAME": {
       const s = freshState(state.players.map((p) => ({ name: p.name })));
-      return { ...s, startingBudget: state.startingBudget, minBid: state.minBid };
+      return { ...s, startingBudget: state.startingBudget, minBid: state.minBid, maxLots: state.maxLots };
     }
     case "HARD_RESET":
       return freshState();
@@ -701,6 +770,16 @@ function SetupScreen({ state, dispatch }) {
               <input id="mb" type="number" min="1" value={state.minBid}
                 onChange={(e) => dispatch({ type: "SET_MIN_BID", value: e.target.value })} />
             </div>
+            <div>
+              <label className="label" htmlFor="ml">Lots per player</label>
+              <input id="ml" type="number" min="0" value={state.maxLots}
+                onChange={(e) => dispatch({ type: "SET_MAX_LOTS", value: e.target.value })} />
+              <div className="hint" style={{ marginTop: 6 }}>
+                {num(state.maxLots) > 0
+                  ? "Once a player holds " + Math.round(num(state.maxLots)) + ", they stop bidding and the turn skips them."
+                  : "0 — no limit. Win as many as your money lasts."}
+              </div>
+            </div>
           </div>
           <div className="startbar">
             <button className="btn btn-lg" onClick={start}>Shuffle &amp; Start</button>
@@ -722,7 +801,7 @@ function SetupScreen({ state, dispatch }) {
 
 /* ============================ draft ============================ */
 function DraftScreen({ state, dispatch }) {
-  const { players, revealOrder, itemIndex, turnOrder, turnIndex, highBid, minBid, bidLog } = state;
+  const { players, revealOrder, itemIndex, turnOrder, turnIndex, highBid, minBid, maxLots, bidLog } = state;
   const item = revealOrder[itemIndex];
   const onTurnId = turnOrder[turnIndex];
   const onTurn = players.find((p) => p.id === onTurnId);
@@ -732,23 +811,43 @@ function DraftScreen({ state, dispatch }) {
 
   const [amount, setAmount] = useState(String(floor));
   const [err, setErr] = useState("");
-  const [armed, setArmed] = useState(false);      // gavel is raised, awaiting confirm
+  // Anything you can't take back asks first. One slot, so raising the gavel and
+  // offering the lot away can never both be armed at once.
+  // null | {kind:'sell'} | {kind:'give', playerId, name} | {kind:'bin'} | {kind:'end'}
+  const [confirm, setConfirm] = useState(null);
+  const [picking, setPicking] = useState(false);  // the give-away name list is open
 
   // keep the ticket in step with the auction
   useEffect(() => { setAmount(String(floor)); setErr(""); }, [floor, itemIndex]);
 
-  // What you were about to sell has changed under you — a fresh bid landed, or
-  // the lot already moved on. Lower the gavel, so the sale can never go through
-  // at a name and a price nobody actually read out.
+  // The lot moved on: nothing armed against it still means anything.
+  useEffect(() => { setConfirm(null); setPicking(false); }, [itemIndex]);
+
+  // A fresh bid landed while someone was reading the prompt. Only the sale
+  // cares — it names a price and a buyer that have just changed underneath it.
+  // A giveaway is free and deliberately overrides the bidding, so it stands.
   useEffect(() => {
-    setArmed(false);
-  }, [itemIndex, highBid && highBid.amount, highBid && highBid.playerId]);
+    setConfirm((c) => (c && c.kind === "sell" ? null : c));
+  }, [highBid && highBid.amount, highBid && highBid.playerId]);
 
   if (!item) return null;
+
+  // Budgets only go down and rosters only fill up, so either one retires a
+  // player for good. The open steps over them; naming them here is what stops
+  // the jump in turn order looking like a bug.
+  const isFull  = (p) => maxLots > 0 && p.won.length >= maxLots;
+  const canOpen = (p) => p.budget >= minBid && !isFull(p);
+  const tappedOut = players.filter((p) => p.budget < minBid && !isFull(p));
+  const filled    = players.filter(isFull);
+  // Nobody can bid, so the lot is there to be given away or binned. The reducer
+  // leaves turnIndex alone in this state, so onTurn is stale — don't believe it.
+  const nobodyCanOpen = !players.some(canOpen);
 
   const placeBid = (playerId) => {
     const p = byId(playerId);
     const amt = Math.round(num(amount));
+    if (isFull(p)) return setErr(`${p.name} has a full roster at ${lots(maxLots)}.`);
+    if (!opened && nobodyCanOpen) return setErr("Nobody can open this one — give it away or bin it.");
     if (!opened && playerId !== onTurnId) return setErr(`${onTurn.name} has to open this lot first.`);
     if (amt < floor) return setErr(opened ? `Raise must beat ${money(highBid.amount)}.` : `Opening bid must be at least ${money(minBid)}.`);
     if (amt > p.budget) return setErr(`${p.name} only has ${money(p.budget)} left.`);
@@ -759,10 +858,7 @@ function DraftScreen({ state, dispatch }) {
   const bump = (n) => setAmount(String(Math.max(floor, Math.round(num(amount)) + n)));
   const richest = Math.max(...players.map((p) => p.budget));
 
-  // Budgets only go down, so anyone under the minimum is out for good. The open
-  // steps over them; naming them here is what stops the jump in turn order
-  // looking like a bug.
-  const tappedOut = players.filter((p) => p.budget < minBid);
+  const act = (action) => { setConfirm(null); setPicking(false); setErr(""); dispatch(action); };
 
   return (
     <div className="wrap">
@@ -778,14 +874,24 @@ function DraftScreen({ state, dispatch }) {
             <>
               <div className="opencall">
                 <span className="dot" />
-                <span>
-                  <b>{onTurn.name}</b>{` opens this one — no passing, minimum ${money(minBid)}`}
-                </span>
+                {nobodyCanOpen ? (
+                  <span>Nobody can open this one — it's there to give away or bin.</span>
+                ) : (
+                  <span>
+                    <b>{onTurn.name}</b>{` opens this one — no passing, minimum ${money(minBid)}`}
+                  </span>
+                )}
               </div>
               {tappedOut.length > 0 && (
                 <div className="legalnote">
                   Skipped — {tappedOut.map((p) => p.name).join(", ")}
                   {tappedOut.length === 1 ? " is" : " are"} under the {money(minBid)} minimum and out of the bidding.
+                </div>
+              )}
+              {filled.length > 0 && (
+                <div className="legalnote">
+                  Skipped — {filled.map((p) => p.name).join(", ")}
+                  {filled.length === 1 ? " has" : " have"} a full roster at {lots(maxLots)}.
                 </div>
               )}
             </>
@@ -819,6 +925,8 @@ function DraftScreen({ state, dispatch }) {
             <div className="legalnote">
               {opened
                 ? `Floor is open — anyone can raise, including ${byId(highBid.playerId).name}. Next legal bid ${money(floor)}.`
+                : nobodyCanOpen
+                ? "No bid is possible on this lot — it can only be given away or binned."
                 : `Bidding locked to ${onTurn.name} until the lot is opened.`}
             </div>
             <div className="err">{err}</div>
@@ -826,20 +934,24 @@ function DraftScreen({ state, dispatch }) {
 
           <div className="paddles">
             {players.map((p) => {
-              const locked = !opened && p.id !== onTurnId;
+              const locked = !opened && (nobodyCanOpen || p.id !== onTurnId);
               const broke = p.budget < floor;
+              const full = isFull(p);
               const isHolder = opened && highBid.playerId === p.id;
               return (
                 <button
                   key={p.id}
-                  className={"paddle" + (p.id === onTurnId && !opened ? " onturn" : "") + (isHolder ? " holder" : "")}
-                  disabled={locked || broke}
+                  className={"paddle" + (p.id === onTurnId && !opened && !nobodyCanOpen ? " onturn" : "") + (isHolder ? " holder" : "")}
+                  disabled={locked || broke || full}
                   onClick={() => placeBid(p.id)}
                 >
                   <div className="pname">{p.name}</div>
-                  <div className="pbal">{money(p.budget)} left · {p.won.length} won</div>
+                  <div className="pbal">
+                    {money(p.budget)} left · {p.won.length}{maxLots > 0 ? "/" + maxLots : ""} won
+                  </div>
                   <div className="pact">
-                    {p.budget < minBid ? "Tapped out"
+                    {full ? "Roster full"
+                      : p.budget < minBid ? "Tapped out"
                       : broke ? "Can't afford"
                       : locked ? "Locked"
                       : isHolder ? "Raise self"
@@ -851,23 +963,65 @@ function DraftScreen({ state, dispatch }) {
           </div>
 
           <div className="soldrow">
-            {armed && opened ? (
+            {confirm ? (
               <div className="confirmbox">
                 <div className="cq">
-                  Sell <b>{item.name}</b> to <b>{byId(highBid.playerId).name}</b> for{" "}
-                  <b>{money(highBid.amount)}</b>?
+                  {confirm.kind === "sell" ? (
+                    <>Sell <b>{item.name}</b> to <b>{byId(highBid.playerId).name}</b> for{" "}
+                      <b>{money(highBid.amount)}</b>?</>
+                  ) : confirm.kind === "give" ? (
+                    <>Hand <b>{item.name}</b> to <b>{confirm.name}</b> for nothing?
+                      {highBid && <> This overrides {byId(highBid.playerId).name}
+                        {"'s "}{money(highBid.amount)} bid — they aren't charged.</>}</>
+                  ) : confirm.kind === "bin" ? (
+                    <>Bin <b>{item.name}</b>? Nobody gets it and it scores nothing.</>
+                  ) : (
+                    <>End the draft? The {lots(revealOrder.length - itemIndex)} still to come all go unsold.</>
+                  )}
                 </div>
                 <div className="crow">
-                  <button className="btn-sold" onClick={() => { setArmed(false); dispatch({ type: "SOLD" }); }}>
-                    Gavel down
+                  <button className="btn-sold" onClick={
+                    confirm.kind === "sell" ? () => act({ type: "SOLD" })
+                    : confirm.kind === "give" ? () => act({ type: "GIVE", playerId: confirm.playerId })
+                    : confirm.kind === "bin" ? () => act({ type: "GIVE", playerId: null })
+                    : () => act({ type: "END_DRAFT" })
+                  }>
+                    {confirm.kind === "sell" ? "Gavel down"
+                      : confirm.kind === "give" ? "Hand it over"
+                      : confirm.kind === "bin" ? "Bin it"
+                      : "End the draft"}
                   </button>
-                  <button className="btn-cancel" onClick={() => setArmed(false)}>Back out</button>
+                  <button className="btn-cancel" onClick={() => setConfirm(null)}>Back out</button>
+                </div>
+              </div>
+            ) : picking ? (
+              <div className="confirmbox">
+                <div className="cq">Who gets <b>{item.name}</b>?</div>
+                <div className="crow">
+                  {players.map((p) => (
+                    <button key={p.id} className="btn-cancel" disabled={isFull(p)}
+                      onClick={() => setConfirm({ kind: "give", playerId: p.id, name: p.name })}>
+                      {p.name}{isFull(p) ? " — full" : ""}
+                    </button>
+                  ))}
+                </div>
+                <div className="crow">
+                  <button className="btn-cancel" onClick={() => setConfirm({ kind: "bin" })}>Nobody wants it</button>
+                  <button className="btn-cancel" onClick={() => setPicking(false)}>Cancel</button>
                 </div>
               </div>
             ) : (
-              <button className="btn-sold" disabled={!opened} onClick={() => setArmed(true)}>
-                {opened ? `Sold — ${byId(highBid.playerId).name}` : "Sold"}
-              </button>
+              <>
+                <button className="btn-sold" disabled={!opened} onClick={() => setConfirm({ kind: "sell" })}>
+                  {opened ? `Sold — ${byId(highBid.playerId).name}` : "Sold"}
+                </button>
+                <div className="crow" style={{ marginTop: 10 }}>
+                  <button className="btn-cancel" onClick={() => setPicking(true)}>Give this lot away</button>
+                  {nobodyCanOpen && (
+                    <button className="btn-cancel" onClick={() => setConfirm({ kind: "end" })}>End the draft</button>
+                  )}
+                </div>
+              </>
             )}
           </div>
 
@@ -893,10 +1047,11 @@ function DraftScreen({ state, dispatch }) {
               {turnOrder.map((id, i) => {
                 const p = byId(id);
                 return (
-                  <div key={id} className={"pcard" + (id === onTurnId ? " turn" : "")}>
+                  <div key={id} className={"pcard" + (id === onTurnId && !nobodyCanOpen ? " turn" : "")}>
                     <div className="top">
                       <span className="nm">{p.name}</span>
-                      {id === onTurnId && <span className="badge">opens</span>}
+                      {id === onTurnId && !nobodyCanOpen && <span className="badge">opens</span>}
+                      {isFull(p) && <span className="badge">full</span>}
                       <span className={"bal" + (p.budget < state.minBid ? " low" : "")}>{money(p.budget)}</span>
                     </div>
                     {p.won.length === 0 ? (

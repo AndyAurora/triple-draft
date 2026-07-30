@@ -18,6 +18,15 @@
 drop function if exists hand_open(uuid, text, uuid);
 drop table if exists passes cascade;
 
+-- `create table if not exists` will not alter a table that is already there, so
+-- new columns have to be added by hand for an existing database to catch up.
+alter table if exists games add column if not exists max_lots int not null default 0;
+
+-- set_rules grew a fifth argument. A different argument list is a different
+-- function to Postgres, so without this the old four-arg version would survive
+-- alongside the new one and PostgREST could pick either.
+drop function if exists set_rules(uuid, text, int, int);
+
 -- ---------------------------------------------------------------- tables ----
 
 create table if not exists games (
@@ -28,6 +37,7 @@ create table if not exists games (
                     check (phase in ('lobby','draft','scoring','synergy','results')),
   starting_budget int  not null default 100 check (starting_budget > 0),
   min_bid         int  not null default 1   check (min_bid > 0),
+  max_lots        int  not null default 0   check (max_lots >= 0),  -- 0 = no limit
   item_index      int  not null default 0,
   turn_index      int  not null default 0,
   high_bid_amount int,          -- null = current lot not yet opened
@@ -79,6 +89,21 @@ create table if not exists synergies (
   label     text default '',
   created_at timestamptz not null default now()
 );
+
+-- Building the pool is a direct insert under RLS rather than an RPC, so it would
+-- otherwise leave games.updated_at untouched — and a group that spends an evening
+-- assembling a pool and comes back to it tomorrow would find the sweep in
+-- create_game had thrown their lobby away. Any touch of a lot counts as activity.
+create or replace function touch_game() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update games set updated_at = now() where id = coalesce(new.game_id, old.game_id);
+  return null;   -- after-trigger; the return value is discarded
+end $$;
+
+drop trigger if exists t_items_touch on items;
+create trigger t_items_touch after insert or update or delete on items
+for each row execute function touch_game();
 
 create index if not exists items_game_idx     on items(game_id);
 create index if not exists items_reveal_idx   on items(game_id, reveal_pos);
@@ -266,7 +291,8 @@ end $$;
 
 -- --------------------------------------------------------------- the lobby ---
 
-create or replace function set_rules(p_game uuid, p_device text, p_budget int, p_min_bid int)
+create or replace function set_rules(p_game uuid, p_device text, p_budget int, p_min_bid int,
+                                     p_max_lots int default null)
 returns json language plpgsql security definer set search_path = public as $$
 declare g games;
 begin
@@ -278,6 +304,7 @@ begin
   update games set
     starting_budget = greatest(1, coalesce(p_budget, g.starting_budget)),
     min_bid         = greatest(1, coalesce(p_min_bid, g.min_bid)),
+    max_lots        = greatest(0, coalesce(p_max_lots, g.max_lots)),   -- 0 = no limit
     updated_at      = now()
   where id = p_game;
   return json_build_object('ok', true);
@@ -322,6 +349,18 @@ begin
 end $$;
 
 -- ------------------------------------------------------------- the auction ---
+
+-- A player is full once they hold their allowance of lots, after which they can
+-- neither bid nor be given anything. max_lots = 0 means no allowance was set, so
+-- nobody is ever full and the game behaves exactly as it did before the setting
+-- existed — which is what every room gets by default.
+create or replace function roster_full(p_game uuid, p_player uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select case when g.max_lots = 0 then false else
+    (select count(*) from items where game_id = p_game and won_by = p_player) >= g.max_lots
+  end from games g where g.id = p_game;
+$$;
+
 -- This is the whole ballgame. Two phones both see "high bid $11" and both
 -- submit $12; `for update` on the games row serializes them, so the second
 -- one re-reads $12 and is correctly rejected as outbid.
@@ -340,6 +379,9 @@ begin
    where game_id = p_game and reveal_pos = g.item_index and status = 'pool';
   if me.id is null or lot.id is null then
     return json_build_object('ok', false, 'reason', 'no_seat_or_lot');
+  end if;
+  if roster_full(p_game, me.id) then
+    return json_build_object('ok', false, 'reason', 'roster_full');
   end if;
 
   amt       := p_amount;
@@ -365,17 +407,20 @@ begin
   return json_build_object('ok', true, 'amount', amt);
 end $$;
 
--- Budgets only ever go down, so the moment a player can't cover the minimum
--- they are finished bidding for the rest of the game. Rather than handing them
--- an open they can't legally answer, the open steps over them.
+-- Budgets only ever go down and rosters only ever fill up, so once a player is
+-- under the minimum or holding their allowance they are done bidding for the
+-- rest of the game. Rather than handing them an open they can't legally answer,
+-- the open steps over them.
 --
--- If nobody can cover the minimum, no remaining lot can ever be opened, so the
--- rest go unsold and the room moves on to appraisal instead of deadlocking.
+-- When nobody at all can open, the lot is not necessarily dead: the host can
+-- still hand it to someone for free. So this only settles the remaining lots
+-- when nobody can bid AND nobody has room to be given anything, which is the
+-- one case where no lot could ever be resolved by any route.
 --
 -- Callers already hold the `for update` lock on the games row.
 create or replace function advance_open(p_game uuid)
 returns void language plpgsql security definer set search_path = public as $$
-declare g games; n_players int; n_solvent int; hops int := 0; t int;
+declare g games; n_players int; n_open int; n_room int; hops int := 0; t int;
 begin
   select * into g from games where id = p_game;
   if g.id is null or g.phase <> 'draft' then return; end if;
@@ -383,24 +428,31 @@ begin
   select count(*) into n_players from players where game_id = p_game;
   if n_players = 0 then return; end if;
 
-  select count(*) into n_solvent from players
-   where game_id = p_game and budget >= g.min_bid;
+  select count(*) into n_open from players
+   where game_id = p_game and budget >= g.min_bid and not roster_full(p_game, id);
+  select count(*) into n_room from players
+   where game_id = p_game and not roster_full(p_game, id);
 
-  if n_solvent = 0 then
-    update items set status = 'unsold' where game_id = p_game and status = 'pool';
-    update games set phase = 'scoring', high_bid_amount = null, high_bid_player = null,
-                     updated_at = now()
-     where id = p_game;
+  if n_open = 0 then
+    if n_room = 0 then
+      update items set status = 'unsold' where game_id = p_game and status = 'pool';
+      update games set phase = 'scoring', high_bid_amount = null, high_bid_player = null,
+                       updated_at = now()
+       where id = p_game;
+    end if;
+    -- otherwise stay in the draft with no opener: the lot is the host's to give
+    -- away or discard, and the board says so rather than pretending it's a turn.
     return;
   end if;
 
-  -- at least one player is solvent, so this lands inside a single lap. The hop
-  -- counter is belt-and-braces: it also unsticks a turn_index left pointing at
-  -- a seat that no longer exists.
+  -- someone can open, so this lands inside a single lap. The hop counter is
+  -- belt-and-braces: it also unsticks a turn_index left pointing at a seat that
+  -- no longer exists.
   t := g.turn_index;
   while hops < n_players loop
     exit when exists (select 1 from players
-                       where game_id = p_game and turn_pos = t and budget >= g.min_bid);
+                       where game_id = p_game and turn_pos = t and budget >= g.min_bid
+                         and not roster_full(p_game, id));
     t    := (t + 1) % n_players;
     hops := hops + 1;
   end loop;
@@ -453,6 +505,88 @@ begin
   perform advance_open(p_game);
 
   return json_build_object('ok', true, 'sold_item', lot.id, 'amount', g.high_bid_amount);
+end $$;
+
+-- The host's override on the current lot: hand it to someone for nothing, or
+-- bin it because the room doesn't want it (p_target null).
+--
+-- Free means free. No budget moves at all, including the standing high bidder's
+-- — a bid never costs anything until the gavel, so a bid this overrides simply
+-- evaporates rather than being charged. The roster cap still applies, because a
+-- gift is the one way a full player could otherwise end up over their allowance.
+create or replace function give_lot(p_game uuid, p_device text, p_expected_item uuid, p_target uuid)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; lot items; tgt players; n_players int; n_items int; next_i int;
+begin
+  select * into g from games where id = p_game for update;
+  if g.id is null or g.phase <> 'draft' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+  if g.host_device <> p_device then return json_build_object('ok', false, 'reason', 'not_host'); end if;
+
+  select * into lot from items
+   where game_id = p_game and reveal_pos = g.item_index and status = 'pool';
+  if lot.id is null then return json_build_object('ok', false, 'reason', 'no_lot'); end if;
+
+  -- same double-tap guard as sell_lot
+  if p_expected_item is not null and p_expected_item <> lot.id then
+    return json_build_object('ok', false, 'reason', 'stale');
+  end if;
+
+  if p_target is null then
+    update items set status = 'unsold' where id = lot.id;
+  else
+    select * into tgt from players where id = p_target and game_id = p_game;
+    if tgt.id is null then return json_build_object('ok', false, 'reason', 'no_target'); end if;
+    if roster_full(p_game, tgt.id) then
+      return json_build_object('ok', false, 'reason', 'roster_full');
+    end if;
+    update items set status = 'sold', won_by = tgt.id, cost = 0 where id = lot.id;
+  end if;
+
+  select count(*) into n_players from players where game_id = p_game;
+  select count(*) into n_items   from items   where game_id = p_game;
+  next_i := g.item_index + 1;
+
+  update games set
+    item_index      = next_i,
+    turn_index      = case when n_players > 0 then (g.turn_index + 1) % n_players else 0 end,
+    high_bid_amount = null,
+    high_bid_player = null,
+    phase           = case when next_i >= n_items then 'scoring' else 'draft' end,
+    updated_at      = now()
+  where id = p_game;
+
+  -- the gift may have just filled that player's roster
+  perform advance_open(p_game);
+
+  return json_build_object('ok', true, 'given_item', lot.id, 'to', p_target);
+end $$;
+
+-- Calling the draft early. This used to happen by itself the moment nobody could
+-- cover the minimum, but that now fights the whole point of give_lot — the room
+-- being out of money is exactly when you want to hand the leftovers out. So the
+-- ending is the host's call instead, and it is one tap rather than binning every
+-- remaining lot one at a time.
+create or replace function end_draft(p_game uuid, p_device text)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; n int;
+begin
+  select * into g from games where id = p_game for update;
+  if g.id is null or g.phase <> 'draft' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+  if g.host_device <> p_device then return json_build_object('ok', false, 'reason', 'not_host'); end if;
+
+  update items set status = 'unsold' where game_id = p_game and status = 'pool';
+  get diagnostics n = row_count;
+
+  update games set phase = 'scoring', high_bid_amount = null, high_bid_player = null,
+                   item_index = (select count(*) from items where game_id = p_game),
+                   updated_at = now()
+   where id = p_game;
+
+  return json_build_object('ok', true, 'unsold', n);
 end $$;
 
 -- ----------------------------------------------------- phases / new games ---
@@ -517,7 +651,7 @@ returns json language sql stable security definer set search_path = public as $$
   select case when g.id is null then null else json_build_object(
     'game', json_build_object(
       'id', g.id, 'code', g.code, 'host_device', g.host_device, 'phase', g.phase,
-      'starting_budget', g.starting_budget, 'min_bid', g.min_bid,
+      'starting_budget', g.starting_budget, 'min_bid', g.min_bid, 'max_lots', g.max_lots,
       'item_index', g.item_index, 'turn_index', g.turn_index,
       'high_bid_amount', g.high_bid_amount, 'high_bid_player', g.high_bid_player
     ),
@@ -562,10 +696,12 @@ grant execute on function
   create_game(text, text),
   join_game(text, text, text),
   remove_player(uuid, text, uuid),
-  set_rules(uuid, text, int, int),
+  set_rules(uuid, text, int, int, int),
   start_draft(uuid, text),
   place_bid(uuid, text, int),
   sell_lot(uuid, text, uuid),
+  give_lot(uuid, text, uuid, uuid),
+  end_draft(uuid, text),
   set_phase(uuid, text, text),
   reset_game(uuid, text),
   claim_host(uuid, text),
@@ -578,5 +714,6 @@ to anon, authenticated;
 -- owner only; the security-definer RPCs above call these internally regardless.
 revoke execute on function gen_room_code()   from public, anon, authenticated;
 revoke execute on function advance_open(uuid) from public, anon, authenticated;
+revoke execute on function roster_full(uuid, uuid) from public, anon, authenticated;
 
 -- done.

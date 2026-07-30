@@ -67,7 +67,8 @@
     padding:12px 16px;border-bottom:1px solid var(--rule);background:linear-gradient(#fffdf5,#f4ecd8);
   }
   .card-hd h2{font-family:var(--slab);font-weight:700;font-size:15px;letter-spacing:.14em;text-transform:uppercase;margin:0}
-  .card-hd .hint{font-size:12px;color:#6c6551;margin-left:auto}
+  .hint{font-size:12px;color:#6c6551}
+  .card-hd .hint{margin-left:auto}
   .card-bd{padding:16px}
   .sect-title{
     font-family:var(--slab);font-weight:900;font-size:clamp(22px,4.6vw,34px);
@@ -236,7 +237,7 @@
   @keyframes armin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
   .confirmbox .cq{font-size:14px;line-height:1.45;color:rgba(247,241,225,.9);text-align:center;max-width:34ch}
   .confirmbox .cq b{color:var(--brass-lt)}
-  .confirmbox .crow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+  .crow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 
   .bidlog{position:relative;margin-top:16px;border-top:1px solid rgba(226,194,104,.28);padding-top:12px;text-align:left}
   .bidlog .lg{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:rgba(247,241,225,.5);margin-bottom:8px}
@@ -545,6 +546,8 @@ const REASONS = {
   in_progress: "That game has already started — you can't join mid-auction.",
   bad_input: "Enter your name first.",
   bad_transition: "Can't move to that phase from here.",
+  roster_full: "That roster is full.",
+  no_target: "That player isn't in this game.",
   empty: "No answer from the server.",
 };
 
@@ -621,6 +624,7 @@ function projectState(j) {
     phase: g.phase,
     startingBudget: g.starting_budget,
     minBid: g.min_bid,
+    maxLots: g.max_lots || 0,
     itemIndex: g.item_index,
     turnIndex: g.turn_index,
     players,
@@ -980,6 +984,16 @@ function Lobby({ state, me, isHost, act }) {
               <RemoteInput id="mb" type="number" min="1" disabled={!isHost} value={state.minBid}
                 onCommit={(v) => act.rules(null, Math.max(1, Math.round(num(v))))} />
             </div>
+            <div>
+              <label className="label" htmlFor="ml">Lots per player</label>
+              <RemoteInput id="ml" type="number" min="0" disabled={!isHost} value={state.maxLots}
+                onCommit={(v) => act.rules(null, null, Math.max(0, Math.round(num(v))))} />
+              <div className="hint" style={{ marginTop: 6 }}>
+                {state.maxLots > 0
+                  ? "Once a player holds " + state.maxLots + ", they stop bidding and the turn skips them."
+                  : "0 — no limit. Win as many as your money lasts."}
+              </div>
+            </div>
           </div>
 
           {isHost ? (
@@ -1006,6 +1020,7 @@ function Lobby({ state, me, isHost, act }) {
 /* ============================ draft ============================ */
 function DraftScreen({ state, me, isHost, act }) {
   const { players, revealOrder, itemIndex, turnIndex, highBid, minBid, bidLog } = state;
+  const maxLots = state.maxLots || 0;
   const item = revealOrder[itemIndex];
   const turnOrder = useMemo(
     () => players.filter((p) => p.turnPos !== null && p.turnPos !== undefined).sort((a, b) => a.turnPos - b.turnPos),
@@ -1018,7 +1033,11 @@ function DraftScreen({ state, me, isHost, act }) {
   const [inflight, setInflight] = useState(false);
   const [amount, setAmount] = useState("");
   const [err, setErr] = useState("");
-  const [armed, setArmed] = useState(false);      // gavel is raised, awaiting confirm
+  // Anything the host can't take back asks first. One slot, so raising the gavel
+  // and offering the lot away can never both be armed at once.
+  // null | {kind:'sell'} | {kind:'give', playerId, name} | {kind:'bin'} | {kind:'end'}
+  const [confirm, setConfirm] = useState(null);
+  const [picking, setPicking] = useState(false);  // the give-away name list is open
 
   const effHigh = pending ? { playerId: me.id, amount: pending.amount } : highBid;
   const opened = !!effHigh;
@@ -1032,27 +1051,36 @@ function DraftScreen({ state, me, isHost, act }) {
   // new lot: drop everything local
   useEffect(() => { setPending(null); setErr(""); }, [itemIndex]);
 
-  // What you were about to sell has changed under you — a fresh bid landed, or
-  // the lot already moved on. Lower the gavel, so the sale can never go through
-  // at a name and a price the host never actually read.
+  // The lot moved on: nothing armed against it still means anything.
+  useEffect(() => { setConfirm(null); setPicking(false); }, [itemIndex]);
+
+  // A fresh bid landed while the host was reading the prompt. Only the sale
+  // cares — it names a price and a buyer that have just changed underneath it.
+  // A giveaway is free and deliberately overrides the bidding, so it stands.
   useEffect(() => {
-    setArmed(false);
-  }, [itemIndex, highBid && highBid.amount, highBid && highBid.playerId]);
+    setConfirm((c) => (c && c.kind === "sell" ? null : c));
+  }, [highBid && highBid.amount, highBid && highBid.playerId]);
 
   // keep the ticket in step with the auction
   useEffect(() => { setAmount(String(floor)); }, [floor, itemIndex]);
 
   if (!item || !onTurn) return null;
 
-  const myTurn = onTurn.id === me.id;
+  // Budgets only go down and rosters only fill up, so either one puts a player
+  // out for good. The server steps the open over them; naming them here is what
+  // stops the jump in turn order looking like a bug.
+  const isFull  = (p) => maxLots > 0 && p.won.length >= maxLots;
+  const canOpen = (p) => p.budget >= minBid && !isFull(p);
+  const tappedOut = players.filter((p) => p.budget < minBid && !isFull(p));
+  const filled    = players.filter(isFull);
+  // Nobody can bid, so the lot is the host's to hand out or bin. The server
+  // leaves turn_index alone in this state, so onTurn is stale — don't believe it.
+  const nobodyCanOpen = !turnOrder.some(canOpen);
+
+  const myTurn = onTurn.id === me.id && !nobodyCanOpen;
   const iHold = opened && effHigh.playerId === me.id;
   const amt = Math.round(num(amount));
-  const canAct = (opened || myTurn) && me.budget >= floor && !inflight;
-
-  // Budgets only go down, so anyone under the minimum is out for good. The
-  // server steps the open over them; naming them here is what stops the jump
-  // in turn order looking like a bug.
-  const tappedOut = players.filter((p) => p.budget < minBid);
+  const canAct = (opened || myTurn) && me.budget >= floor && !isFull(me) && !inflight;
 
   const submit = async () => {
     if (!opened && !myTurn) return setErr(onTurn.name + " has to open this lot first.");
@@ -1066,17 +1094,23 @@ function DraftScreen({ state, me, isHost, act }) {
     if (!r.ok) { setPending(null); setErr(explain(r)); }
   };
 
-  const sell = async () => {
+  const run = async (fn) => {
     setErr("");
-    setArmed(false);
-    const r = await act.sold(item.id);
+    setConfirm(null);
+    setPicking(false);
+    const r = await fn();
     if (!r.ok && r.reason !== "stale") setErr(explain(r));
   };
+  const sell = () => run(() => act.sold(item.id));
+  const give = (playerId) => run(() => act.give(item.id, playerId));
+  const endIt = () => run(() => act.endDraft());
 
   const bump = (n) => setAmount(String(Math.max(floor, Math.round(num(amount)) + n)));
 
   let bidLabel;
-  if (!opened && !myTurn) bidLabel = onTurn.name + " opens this lot";
+  if (isFull(me)) bidLabel = "Your roster is full";
+  else if (nobodyCanOpen) bidLabel = "Nobody can open this lot";
+  else if (!opened && !myTurn) bidLabel = onTurn.name + " opens this lot";
   else if (me.budget < floor) bidLabel = "You only have " + money(me.budget);
   else if (inflight) bidLabel = "Bidding…";
   else if (!opened) bidLabel = "Open at " + money(amt);
@@ -1097,15 +1131,25 @@ function DraftScreen({ state, me, isHost, act }) {
             <>
               <div className="opencall">
                 <span className="dot" />
-                <span>
-                  <b>{myTurn ? "You" : onTurn.name}</b>
-                  {(myTurn ? " open" : " opens") + " this one — no passing, minimum " + money(minBid)}
-                </span>
+                {nobodyCanOpen ? (
+                  <span>Nobody can open this one — it's {isHost ? "yours" : "the host's"} to give away or bin.</span>
+                ) : (
+                  <span>
+                    <b>{myTurn ? "You" : onTurn.name}</b>
+                    {(myTurn ? " open" : " opens") + " this one — no passing, minimum " + money(minBid)}
+                  </span>
+                )}
               </div>
               {tappedOut.length > 0 && (
                 <div className="legalnote">
                   Skipped — {tappedOut.map((p) => p.name).join(", ")}
                   {tappedOut.length === 1 ? " is" : " are"} under the {money(minBid)} minimum and out of the bidding.
+                </div>
+              )}
+              {filled.length > 0 && (
+                <div className="legalnote">
+                  Skipped — {filled.map((p) => p.name).join(", ")}
+                  {filled.length === 1 ? " has" : " have"} a full roster at {maxLots} lot{maxLots === 1 ? "" : "s"}.
                 </div>
               )}
             </>
@@ -1141,6 +1185,8 @@ function DraftScreen({ state, me, isHost, act }) {
             <div className="legalnote">
               {opened
                 ? "Floor is open — anyone can raise, including whoever holds it. Next legal bid " + money(floor) + "."
+                : nobodyCanOpen
+                ? "No bid is possible on this lot — it can only be given away or binned."
                 : "Bidding locked to " + (myTurn ? "you" : onTurn.name) + " until the lot is opened."}
             </div>
             <div className="err">{err}</div>
@@ -1154,10 +1200,13 @@ function DraftScreen({ state, me, isHost, act }) {
                   className={"paddle readonly" + (p.id === onTurn.id && !opened ? " onturn" : "")
                     + (isHolder ? " holder" : "") + (p.id === me.id ? " mine" : "")}>
                   <div className="pname">{p.name}{p.id === me.id ? " (you)" : ""}</div>
-                  <div className="pbal">{money(p.budget)} left · {p.won.length} won</div>
+                  <div className="pbal">
+                    {money(p.budget)} left · {p.won.length}{maxLots > 0 ? "/" + maxLots : ""} won
+                  </div>
                   <div className="pact">
                     {isHolder ? "Holds it"
-                      : p.id === onTurn.id && !opened ? "To open"
+                      : isFull(p) ? "Roster full"
+                      : p.id === onTurn.id && !opened && !nobodyCanOpen ? "To open"
                       : p.budget < minBid ? "Tapped out"
                       : p.budget < floor ? "Can't afford"
                       : "In"}
@@ -1175,21 +1224,66 @@ function DraftScreen({ state, me, isHost, act }) {
                   return (h ? h.name : "The host") + " closes this lot";
                 })()}
               </div>
-            ) : armed && highBid ? (
+            ) : confirm ? (
               <div className="confirmbox">
                 <div className="cq">
-                  Sell <b>{item.name}</b> to <b>{(byId(highBid.playerId) || {}).name || "—"}</b> for{" "}
-                  <b>{money(highBid.amount)}</b>?
+                  {confirm.kind === "sell" ? (
+                    <>Sell <b>{item.name}</b> to <b>{(byId(highBid && highBid.playerId) || {}).name || "—"}</b> for{" "}
+                      <b>{money(highBid ? highBid.amount : 0)}</b>?</>
+                  ) : confirm.kind === "give" ? (
+                    <>Hand <b>{item.name}</b> to <b>{confirm.name}</b> for nothing?
+                      {highBid && <> This overrides {(byId(highBid.playerId) || {}).name || "the"}
+                        {"'s "}{money(highBid.amount)} bid — they aren't charged.</>}</>
+                  ) : confirm.kind === "bin" ? (
+                    <>Bin <b>{item.name}</b>? Nobody gets it and it scores nothing.</>
+                  ) : (
+                    <>End the draft? The {revealOrder.length - itemIndex} lot
+                      {revealOrder.length - itemIndex === 1 ? "" : "s"} still to come all go unsold.</>
+                  )}
                 </div>
                 <div className="crow">
-                  <button className="btn-sold" onClick={sell}>Gavel down</button>
-                  <button className="btn-cancel" onClick={() => setArmed(false)}>Back out</button>
+                  <button className="btn-sold" onClick={
+                    confirm.kind === "sell" ? sell
+                    : confirm.kind === "give" ? () => give(confirm.playerId)
+                    : confirm.kind === "bin" ? () => give(null)
+                    : endIt
+                  }>
+                    {confirm.kind === "sell" ? "Gavel down"
+                      : confirm.kind === "give" ? "Hand it over"
+                      : confirm.kind === "bin" ? "Bin it"
+                      : "End the draft"}
+                  </button>
+                  <button className="btn-cancel" onClick={() => setConfirm(null)}>Back out</button>
+                </div>
+              </div>
+            ) : picking ? (
+              <div className="confirmbox">
+                <div className="cq">Who gets <b>{item.name}</b>?</div>
+                <div className="crow">
+                  {players.map((p) => (
+                    <button key={p.id} className="btn-cancel" disabled={isFull(p)}
+                      onClick={() => setConfirm({ kind: "give", playerId: p.id, name: p.name })}>
+                      {p.name}{isFull(p) ? " — full" : ""}
+                    </button>
+                  ))}
+                </div>
+                <div className="crow">
+                  <button className="btn-cancel" onClick={() => setConfirm({ kind: "bin" })}>Nobody wants it</button>
+                  <button className="btn-cancel" onClick={() => setPicking(false)}>Cancel</button>
                 </div>
               </div>
             ) : (
-              <button className="btn-sold" disabled={!highBid} onClick={() => setArmed(true)}>
-                {highBid ? "Sold — " + ((byId(highBid.playerId) || {}).name || "") : "Sold"}
-              </button>
+              <>
+                <button className="btn-sold" disabled={!highBid} onClick={() => setConfirm({ kind: "sell" })}>
+                  {highBid ? "Sold — " + ((byId(highBid.playerId) || {}).name || "") : "Sold"}
+                </button>
+                <div className="crow" style={{ marginTop: 10 }}>
+                  <button className="btn-cancel" onClick={() => setPicking(true)}>Give this lot away</button>
+                  {nobodyCanOpen && (
+                    <button className="btn-cancel" onClick={() => setConfirm({ kind: "end" })}>End the draft</button>
+                  )}
+                </div>
+              </>
             )}
           </div>
 
@@ -1213,10 +1307,11 @@ function DraftScreen({ state, me, isHost, act }) {
             </div>
             <div className="card-bd">
               {turnOrder.map((p) => (
-                <div key={p.id} className={"pcard" + (p.id === onTurn.id ? " turn" : "")}>
+                <div key={p.id} className={"pcard" + (p.id === onTurn.id && !nobodyCanOpen ? " turn" : "")}>
                   <div className="top">
                     <span className="nm">{p.name}</span>
-                    {p.id === onTurn.id && <span className="badge">opens</span>}
+                    {p.id === onTurn.id && !nobodyCanOpen && <span className="badge">opens</span>}
+                    {isFull(p) && <span className="badge">full</span>}
                     {p.id === me.id && <span className="youtag">you</span>}
                     <span className={"bal" + (p.budget < minBid ? " low" : "")}>{money(p.budget)}</span>
                   </div>
@@ -1690,8 +1785,12 @@ function App() {
     return {
       bid: (amount) => rpc("place_bid", { ...g, p_amount: amount }),
       sold: (itemId) => after(rpc("sell_lot", { ...g, p_expected_item: itemId })),
+      give: (itemId, playerId) =>
+        after(rpc("give_lot", { ...g, p_expected_item: itemId, p_target: playerId || null })),
+      endDraft: () => after(rpc("end_draft", g)),
       start: () => after(rpc("start_draft", g)),
-      rules: (budget, minBid) => after(rpc("set_rules", { ...g, p_budget: budget, p_min_bid: minBid })),
+      rules: (budget, minBid, maxLots) =>
+        after(rpc("set_rules", { ...g, p_budget: budget, p_min_bid: minBid, p_max_lots: maxLots === undefined ? null : maxLots })),
       phase: (phase) => after(rpc("set_phase", { ...g, p_phase: phase })),
       reset: () => after(rpc("reset_game", g)),
       claimHost: () => after(rpc("claim_host", g)),
