@@ -803,7 +803,10 @@ function Landing({ onCreate, onJoin, busy, err }) {
           <input
             placeholder="Name…" value={name} maxLength={24} autoComplete="off"
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") (code.trim() ? join() : create()); }}
+            /* Enter only ever joins. Creating a room is the one action here with a
+               side effect, so it takes a deliberate tap — otherwise the phone
+               keyboard's "go" key turns a would-be joiner into an accidental host. */
+            onKeyDown={(e) => { if (e.key === "Enter" && code.trim()) join(); }}
           />
         </div>
       </section>
