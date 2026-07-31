@@ -308,6 +308,14 @@
   .synrow .val{width:96px;flex:0 0 96px}
   .synrow .val input{text-align:center;font-family:var(--slab);font-weight:700}
 
+  /* ---------- trade ---------- */
+  .tradedelta{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-top:14px;
+    padding-top:12px;border-top:1px solid var(--rule)}
+  .tradedelta .cnt{font-weight:900;font-size:17px;letter-spacing:.02em}
+  .tradedelta .swing{font-size:13px;color:#5f5949}
+  /* offer rows carry two buttons, which won't fit beside the terms on a phone */
+  @media (max-width:560px){ .synrow{flex-wrap:wrap} .synrow .row{width:100%} }
+
   /* ---------- results ---------- */
   .podium{display:flex;flex-direction:column;gap:10px;margin-bottom:24px}
   .rank{
@@ -471,7 +479,7 @@ const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0;
 const money = (n) => "$" + Math.round(n);
 const pts = (n) => (n > 0 ? "+" + n : String(n));
 const lots = (n) => n + (n === 1 ? " lot" : " lots");
-const PHASES = ["lobby", "draft", "scoring", "synergy", "results"];
+const PHASES = ["lobby", "draft", "scoring", "trade", "synergy", "results"];
 
 /* ============================ client ============================ */
 // The dashboard address and the API address are different, and the dashboard is
@@ -548,6 +556,13 @@ const REASONS = {
   bad_transition: "Can't move to that phase from here.",
   roster_full: "That roster is full.",
   no_target: "That player isn't in this game.",
+  bad_partner: "Pick someone else who's seated in this game.",
+  uneven: "Both sides have to give up the same number of lots.",
+  not_owned: "Somebody doesn't own everything in that offer any more.",
+  no_trade: "That offer isn't on the board.",
+  not_pending: "That offer has already been settled.",
+  not_yours: "That offer isn't addressed to you.",
+  stale_offer: "Those lots already moved — that offer is out of date.",
   empty: "No answer from the server.",
 };
 
@@ -640,6 +655,14 @@ function projectState(j) {
       bonus: s.bonus === null || s.bonus === undefined ? "" : String(s.bonus),
       label: s.label || "",
     })),
+    trades: (j.trades || []).map((t) => ({
+      id: t.id,
+      fromPlayer: t.from_player,
+      toPlayer: t.to_player,
+      offerItems: t.offer_items || [],
+      wantItems: t.want_items || [],
+      status: t.status,
+    })),
   };
 }
 
@@ -686,6 +709,7 @@ function useGame(gameId) {
       ["items", "game_id=eq." + gameId],
       ["bids", "game_id=eq." + gameId],
       ["synergies", "game_id=eq." + gameId],
+      ["trades", "game_id=eq." + gameId],
     ].forEach(([table, filter]) => {
       ch.on("postgres_changes", { event: "*", schema: "public", table, filter }, bump);
     });
@@ -757,7 +781,7 @@ function RemoteInput({ value, onCommit, delay = 400, ...rest }) {
 
 /* ============================ chrome ============================ */
 function Masthead({ phase, code, meName, isHost, status }) {
-  const labels = { lobby: "Lobby", draft: "Draft", scoring: "Scoring", synergy: "Synergy", results: "Results" };
+  const labels = { lobby: "Lobby", draft: "Draft", scoring: "Scoring", trade: "Trade", synergy: "Synergy", results: "Results" };
   const i = PHASES.indexOf(phase);
   const statusLabel = { live: "Live", connecting: "Connecting", offline: "Offline" }[status];
   return (
@@ -1363,7 +1387,7 @@ function ScoringScreen({ state, me, isHost, act }) {
   const host = players.find((p) => p.deviceId === state.hostDevice);
 
   const lock = async () => {
-    const r = await act.phase("synergy");
+    const r = await act.phase("trade");
     if (!r.ok) setErr(explain(r));
   };
 
@@ -1420,6 +1444,228 @@ function ScoringScreen({ state, me, isHost, act }) {
         {isHost && <button className="btn" onClick={lock}>Lock scores</button>}
       </div>
       <div className="err">{err}</div>
+    </div>
+  );
+}
+
+/* ============================ trade ============================ */
+function TradeScreen({ state, me, isHost, act }) {
+  const { players, trades } = state;
+  const [toId, setToId] = useState("");
+  const [offer, setOffer] = useState([]);
+  const [want, setWant] = useState([]);
+  const [err, setErr] = useState("");
+  const host = players.find((p) => p.deviceId === state.hostDevice);
+
+  const others = players.filter((p) => p.id !== me.id);
+  const effToId = toId || (others[0] ? others[0].id : "");
+  const them = players.find((p) => p.id === effToId);
+
+  // Every lot in the game, keyed by id, so a pending offer can be named even
+  // though the lots on it sit on two different players' sheets.
+  const lotById = {};
+  players.forEach((p) => p.won.forEach((it) => { lotById[it.id] = it; }));
+  const nameOf = (id) => (lotById[id] ? lotById[id].name : "—");
+  const valueOf = (ids) => ids.reduce((t, id) => t + (lotById[id] ? num(lotById[id].points) : 0), 0);
+  const who = (id) => { const p = players.find((x) => x.id === id); return p ? p.name : "—"; };
+
+  const reset = () => { setOffer([]); setWant([]); setErr(""); };
+  const flip = (set) => (id) => set((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
+
+  const outVal = valueOf(offer);
+  const inVal = valueOf(want);
+  const even = offer.length > 0 && offer.length === want.length;
+
+  const send = async () => {
+    if (!them) return setErr("Pick somebody to trade with.");
+    if (!even) {
+      return setErr(offer.length === want.length
+        ? "Pick at least one lot from each side."
+        : "Both sides have to give up the same number of lots.");
+    }
+    const r = await act.propose(effToId, offer, want);
+    if (!r.ok) return setErr(explain(r));
+    reset();
+  };
+
+  const answer = async (id, accept) => {
+    const r = await act.respond(id, accept);
+    if (!r.ok) setErr(explain(r));
+  };
+  const pull = async (id) => {
+    const r = await act.cancelTrade(id);
+    if (!r.ok) setErr(explain(r));
+  };
+  const move = async (phase) => {
+    const r = await act.phase(phase);
+    if (!r.ok) setErr(explain(r));
+  };
+
+  const pending = trades.filter((t) => t.status === "pending");
+  const done = trades.filter((t) => t.status === "accepted");
+  const inbox = pending.filter((t) => t.toPlayer === me.id);
+  const outbox = pending.filter((t) => t.fromPlayer === me.id);
+  const gallery = pending.filter((t) => t.toPlayer !== me.id && t.fromPlayer !== me.id);
+
+  const terms = (t) => (
+    <div className="combo">
+      {t.offerItems.map(nameOf).join(", ")}　→　{t.wantItems.map(nameOf).join(", ")}
+    </div>
+  );
+  const parties = (t) => <div className="who slab">{who(t.fromPlayer)} ⇄ {who(t.toPlayer)}</div>;
+
+  const column = (p, picked, toggle, title) => (
+    <div>
+      <label className="label">{title}</label>
+      <div className="checks">
+        {!p || p.won.length === 0 ? (
+          <span className="muted" style={{ fontSize: 13, padding: "4px 2px" }}>Nothing to trade.</span>
+        ) : p.won.map((it) => (
+          <label key={it.id}>
+            <input type="checkbox" checked={picked.includes(it.id)} onChange={() => toggle(it.id)} />
+            <span>{it.name} <span className="muted">· {pts(num(it.points))} pts</span></span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">The Floor</h1>
+      <p className="sect-sub">
+        Two parties, same number of lots each way. Every appraisal is already on the board, so a lopsided swap is
+        a choice you make on purpose — usually to finish a set worth arguing for in the next round.
+      </p>
+
+      {others.length === 0 ? (
+        <p className="empty">Nobody else is seated, so there's nobody to trade with.</p>
+      ) : (
+        <div className="syn-form">
+          <label className="label" htmlFor="tp">Trade with</label>
+          <select id="tp" value={effToId} onChange={(e) => { setToId(e.target.value); reset(); }}>
+            {others.map((p) => <option key={p.id} value={p.id}>{p.name} ({lots(p.won.length)})</option>)}
+          </select>
+
+          <div className="syn-grid" style={{ marginTop: 14 }}>
+            {column(me, offer, flip(setOffer), "You give up")}
+            {column(them, want, flip(setWant), (them ? them.name : "They") + " gives up")}
+          </div>
+
+          <div className="tradedelta">
+            <span className="cnt slab">{offer.length} for {want.length}</span>
+            {even && (
+              <span className="swing">
+                you give {pts(outVal)}, you get {pts(inVal)} —{" "}
+                {inVal === outVal ? "even" : (inVal > outVal ? "up " + (inVal - outVal) : "down " + (outVal - inVal))}
+              </span>
+            )}
+          </div>
+
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn" onClick={send} disabled={!even}>Send offer</button>
+            {(offer.length > 0 || want.length > 0) && (
+              <button className="btn btn-ghost" onClick={reset}>Clear</button>
+            )}
+          </div>
+          <div className="err">{err}</div>
+        </div>
+      )}
+
+      {inbox.length > 0 && (
+        <section className="card" style={{ marginTop: 18 }}>
+          <div className="card-hd"><h2>Waiting on you</h2><span className="hint">{inbox.length} to answer</span></div>
+          <div className="card-bd">
+            {inbox.map((t) => (
+              <div className="synrow" key={t.id}>
+                <div className="body">
+                  {parties(t)}
+                  {terms(t)}
+                  <div className="lbl">
+                    You'd give {t.wantItems.map(nameOf).join(", ")} ({pts(valueOf(t.wantItems))}) and get{" "}
+                    {pts(valueOf(t.offerItems))}
+                  </div>
+                </div>
+                <div className="row">
+                  <button className="btn" onClick={() => answer(t.id, true)}>Accept</button>
+                  <button className="btn btn-ghost" onClick={() => answer(t.id, false)}>Decline</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {outbox.length > 0 && (
+        <section className="card" style={{ marginTop: 18 }}>
+          <div className="card-hd"><h2>Your offers out</h2><span className="hint">{outbox.length} waiting</span></div>
+          <div className="card-bd">
+            {outbox.map((t) => (
+              <div className="synrow" key={t.id}>
+                <div className="body">{parties(t)}{terms(t)}</div>
+                <button className="btn btn-ghost" onClick={() => pull(t.id)}>Cancel</button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {gallery.length > 0 && (
+        <section className="card" style={{ marginTop: 18 }}>
+          <div className="card-hd"><h2>On the table</h2><span className="hint">everybody can see these</span></div>
+          <div className="card-bd">
+            {gallery.map((t) => (
+              <div className="synrow" key={t.id}>
+                <div className="body">{parties(t)}{terms(t)}</div>
+                {isHost && <button className="btn btn-ghost" onClick={() => pull(t.id)}>Kill</button>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd"><h2>Trades made</h2><span className="hint">{done.length} on the record</span></div>
+        <div className="card-bd">
+          {done.length === 0 ? (
+            <p className="empty">None yet. Collections stand as the auction left them.</p>
+          ) : (
+            done.map((t) => (
+              <div className="synrow" key={t.id}>
+                <div className="body">{parties(t)}{terms(t)}</div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd"><h2>Where things stand</h2><span className="hint">base points only</span></div>
+        <div className="card-bd">
+          {[...players].sort((a, b) => baseScore(b) - baseScore(a)).map((p) => (
+            <div className="lineitem" key={p.id} style={{ gridTemplateColumns: "1fr auto auto" }}>
+              <div className="nm">{p.name}{p.id === me.id ? " (you)" : ""}</div>
+              <div className="paid" style={{ paddingRight: 12 }}>{lots(p.won.length)}</div>
+              <div className="slab" style={{ fontWeight: 900, fontSize: 20, minWidth: 60, textAlign: "right" }}>
+                {pts(baseScore(p))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="stickybar">
+        <div className="note">
+          Trade as many times as you like. {isHost ? "You" : (host ? host.name : "The host")} move
+          {isHost ? "" : "s"} everyone on when the floor goes quiet.
+        </div>
+        {isHost && (
+          <div className="row" style={{ marginLeft: "auto" }}>
+            <button className="btn-cancel" onClick={() => move("scoring")}>Back to appraisal</button>
+            <button className="btn" style={{ marginLeft: 0 }} onClick={() => move("synergy")}>Done trading</button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1804,6 +2050,13 @@ function App() {
         after(tbl(sb.from("synergies").insert({ game_id: gameId, player_id: playerId, item_ids: itemIds, bonus, label }))),
       editSyn: (id, patch) => after(tbl(sb.from("synergies").update(patch).eq("id", id))),
       dropSyn: (id) => after(tbl(sb.from("synergies").delete().eq("id", id))),
+      // Trades move items.won_by, which no client may write directly, so all three
+      // go through security-definer RPCs rather than the table like synergies do.
+      propose: (toPlayer, offer, want) =>
+        after(rpc("propose_trade", { ...g, p_to: toPlayer, p_offer: offer, p_want: want })),
+      respond: (tradeId, accept) =>
+        after(rpc("respond_trade", { ...g, p_trade: tradeId, p_accept: accept })),
+      cancelTrade: (tradeId) => after(rpc("cancel_trade", { ...g, p_trade: tradeId })),
     };
   }, [gameId, refetch]);
 
@@ -1874,6 +2127,7 @@ function App() {
       {state.phase === "lobby" && <Lobby state={state} me={me} isHost={isHost} act={act} />}
       {state.phase === "draft" && <DraftScreen state={state} me={me} isHost={isHost} act={act} />}
       {state.phase === "scoring" && <ScoringScreen state={state} me={me} isHost={isHost} act={act} />}
+      {state.phase === "trade" && <TradeScreen state={state} me={me} isHost={isHost} act={act} />}
       {state.phase === "synergy" && <SynergyScreen state={state} me={me} isHost={isHost} act={act} />}
       {state.phase === "results" && <ResultsScreen state={state} me={me} isHost={isHost} act={act} onLeave={leave} />}
 

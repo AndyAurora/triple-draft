@@ -33,8 +33,7 @@ create table if not exists games (
   id              uuid primary key default gen_random_uuid(),
   code            text not null unique,
   host_device     text not null,
-  phase           text not null default 'lobby'
-                    check (phase in ('lobby','draft','scoring','synergy','results')),
+  phase           text not null default 'lobby',
   starting_budget int  not null default 100 check (starting_budget > 0),
   min_bid         int  not null default 1   check (min_bid > 0),
   max_lots        int  not null default 0   check (max_lots >= 0),  -- 0 = no limit
@@ -45,6 +44,14 @@ create table if not exists games (
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
+
+-- The phase list lives out here rather than inline, because a check constraint
+-- can't be widened in place and `create table if not exists` won't touch a table
+-- that already exists. Dropping and re-adding a *named* constraint is the one
+-- form that converges whether this is a fresh database or one mid-game.
+alter table games drop constraint if exists games_phase_check;
+alter table games add constraint games_phase_check
+  check (phase in ('lobby','draft','scoring','trade','synergy','results'));
 
 create table if not exists players (
   id        uuid primary key default gen_random_uuid(),
@@ -90,6 +97,24 @@ create table if not exists synergies (
   created_at timestamptz not null default now()
 );
 
+-- Offers made during the trade phase. The three checks are the house rule
+-- written into the schema itself: two parties, equal counts, non-empty. No app
+-- code can talk its way past them.
+create table if not exists trades (
+  id          uuid primary key default gen_random_uuid(),
+  game_id     uuid not null references games(id) on delete cascade,
+  from_player uuid not null references players(id) on delete cascade,
+  to_player   uuid not null references players(id) on delete cascade,
+  offer_items uuid[] not null,        -- leaving from_player
+  want_items  uuid[] not null,        -- leaving to_player
+  status      text not null default 'pending'
+                check (status in ('pending','accepted','declined','cancelled','stale')),
+  created_at  timestamptz not null default now(),
+  check (from_player <> to_player),
+  check (cardinality(offer_items) = cardinality(want_items)),
+  check (cardinality(offer_items) > 0)
+);
+
 -- Building the pool is a direct insert under RLS rather than an RPC, so it would
 -- otherwise leave games.updated_at untouched — and a group that spends an evening
 -- assembling a pool and comes back to it tomorrow would find the sweep in
@@ -110,15 +135,16 @@ create index if not exists items_reveal_idx   on items(game_id, reveal_pos);
 create index if not exists players_game_idx   on players(game_id);
 create index if not exists bids_item_idx      on bids(item_id);
 create index if not exists synergies_game_idx on synergies(game_id);
+create index if not exists trades_game_idx    on trades(game_id, status);
 
 -- ------------------------------------------------------------- privileges ---
 -- Supabase grants anon/authenticated broad access to new public tables by
 -- default. Revoke that and grant back exactly what the client needs, so the
 -- security-definer RPCs stay the only write path for money and bids.
 
-revoke all on games, players, items, bids, synergies from anon, authenticated;
+revoke all on games, players, items, bids, synergies, trades from anon, authenticated;
 
-grant select on games, players, items, bids, synergies to anon, authenticated;
+grant select on games, players, items, bids, synergies, trades to anon, authenticated;
 
 -- pool building happens in the lobby, straight from each player's phone
 grant insert (game_id, name, added_by), delete on items to anon, authenticated;
@@ -128,6 +154,8 @@ grant update (points) on items to anon, authenticated;
 grant insert (game_id, player_id, item_ids, bonus, label),
       update (item_ids, bonus, label),
       delete on synergies to anon, authenticated;
+-- trades are read-only to the client: every write goes through an RPC, because
+-- accepting one has to move items.won_by, which no client may touch.
 
 -- -------------------------------------------------------------------- RLS ---
 
@@ -136,6 +164,7 @@ alter table players   enable row level security;
 alter table items     enable row level security;
 alter table bids      enable row level security;
 alter table synergies enable row level security;
+alter table trades    enable row level security;
 
 -- Everything about a game is public information by design (it is all read
 -- aloud in the room anyway), so reads are open. Realtime also uses these
@@ -145,8 +174,9 @@ drop policy if exists p_read on players;    create policy p_read on players    f
 drop policy if exists p_read on items;      create policy p_read on items      for select to anon, authenticated using (true);
 drop policy if exists p_read on bids;       create policy p_read on bids       for select to anon, authenticated using (true);
 drop policy if exists p_read on synergies;  create policy p_read on synergies  for select to anon, authenticated using (true);
+drop policy if exists p_read on trades;     create policy p_read on trades     for select to anon, authenticated using (true);
 
--- games / players / bids: no client write policies at all.
+-- games / players / bids / trades: no client write policies at all.
 -- The security-definer RPCs below bypass RLS and are the only way in.
 
 drop policy if exists p_items_add on items;
@@ -181,7 +211,7 @@ create policy p_syn_drop on synergies for delete to anon, authenticated
 do $$
 declare t text;
 begin
-  foreach t in array array['games','players','items','bids','synergies'] loop
+  foreach t in array array['games','players','items','bids','synergies','trades'] loop
     if not exists (
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
@@ -589,6 +619,154 @@ begin
   return json_build_object('ok', true, 'unsold', n);
 end $$;
 
+-- --------------------------------------------------------------- trading ----
+-- Between the appraisal and the synergy round, two players may swap the same
+-- number of lots each way. Equal counts is what keeps a trade roster-neutral,
+-- so max_lots can never be breached by trading and needs no check here.
+--
+-- Only won_by moves. cost and points stay on the row, so the appraisal travels
+-- with the lot — which is the entire decision the phase asks you to make — and
+-- the ledger keeps honest history of what was originally paid for it.
+
+create or replace function propose_trade(
+  p_game uuid, p_device text, p_to uuid, p_offer uuid[], p_want uuid[])
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players; n int;
+begin
+  select * into g from games where id = p_game;
+  if g.id is null or g.phase <> 'trade' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if me.id is null then return json_build_object('ok', false, 'reason', 'no_seat'); end if;
+  if p_to is null or p_to = me.id then
+    return json_build_object('ok', false, 'reason', 'bad_partner');
+  end if;
+  if not exists (select 1 from players where id = p_to and game_id = p_game) then
+    return json_build_object('ok', false, 'reason', 'bad_partner');
+  end if;
+
+  if p_offer is null or p_want is null
+     or cardinality(p_offer) = 0
+     or cardinality(p_offer) <> cardinality(p_want) then
+    return json_build_object('ok', false, 'reason', 'uneven');
+  end if;
+
+  -- A repeated id would let a 1-for-1 masquerade as a 2-for-2.
+  if (select count(distinct x) from unnest(p_offer) x) <> cardinality(p_offer)
+     or (select count(distinct x) from unnest(p_want) x) <> cardinality(p_want) then
+    return json_build_object('ok', false, 'reason', 'uneven');
+  end if;
+
+  select count(*) into n from items
+   where id = any(p_offer) and game_id = p_game and status = 'sold' and won_by = me.id;
+  if n <> cardinality(p_offer) then
+    return json_build_object('ok', false, 'reason', 'not_owned');
+  end if;
+
+  select count(*) into n from items
+   where id = any(p_want) and game_id = p_game and status = 'sold' and won_by = p_to;
+  if n <> cardinality(p_want) then
+    return json_build_object('ok', false, 'reason', 'not_owned');
+  end if;
+
+  insert into trades (game_id, from_player, to_player, offer_items, want_items)
+  values (p_game, me.id, p_to, p_offer, p_want);
+
+  update games set updated_at = now() where id = p_game;
+  return json_build_object('ok', true);
+end $$;
+
+-- The one that needs the lock. Offers overlap freely — the same lot can sit in
+-- two pending offers at once — so an accept has to re-check ownership under the
+-- games row lock and fail cleanly rather than half-execute.
+create or replace function respond_trade(
+  p_game uuid, p_device text, p_trade uuid, p_accept boolean)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; t trades; me players; n int;
+begin
+  select * into g from games where id = p_game for update;   -- serialization point
+  if g.id is null or g.phase <> 'trade' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+
+  select * into me from players where game_id = p_game and device_id = p_device;
+  select * into t  from trades  where id = p_trade and game_id = p_game;
+  if me.id is null or t.id is null then
+    return json_build_object('ok', false, 'reason', 'no_trade');
+  end if;
+  -- 'stale' is its own answer: the offer did not merely expire, the lots in it
+  -- moved under someone else's accept, and the UI should say so.
+  if t.status = 'stale' then
+    return json_build_object('ok', false, 'reason', 'stale_offer');
+  end if;
+  if t.status <> 'pending' then
+    return json_build_object('ok', false, 'reason', 'not_pending');
+  end if;
+  -- Deliberately not host-overridable: nobody hands away another player's lots.
+  if t.to_player <> me.id then
+    return json_build_object('ok', false, 'reason', 'not_yours');
+  end if;
+
+  if not p_accept then
+    update trades set status = 'declined' where id = t.id;
+    update games  set updated_at = now()   where id = p_game;
+    return json_build_object('ok', true, 'accepted', false);
+  end if;
+
+  select count(*) into n from items
+   where id = any(t.offer_items) and game_id = p_game and status = 'sold' and won_by = t.from_player;
+  if n <> cardinality(t.offer_items) then
+    update trades set status = 'stale' where id = t.id;
+    return json_build_object('ok', false, 'reason', 'stale_offer');
+  end if;
+
+  select count(*) into n from items
+   where id = any(t.want_items) and game_id = p_game and status = 'sold' and won_by = t.to_player;
+  if n <> cardinality(t.want_items) then
+    update trades set status = 'stale' where id = t.id;
+    return json_build_object('ok', false, 'reason', 'stale_offer');
+  end if;
+
+  update items set won_by = t.to_player   where id = any(t.offer_items);
+  update items set won_by = t.from_player where id = any(t.want_items);
+  update trades set status = 'accepted' where id = t.id;
+
+  -- Any other pending offer promising a lot that just moved is now a lie.
+  update trades set status = 'stale'
+   where game_id = p_game and status = 'pending' and id <> t.id
+     and ((offer_items || want_items) && (t.offer_items || t.want_items));
+
+  update games set updated_at = now() where id = p_game;
+  return json_build_object('ok', true, 'accepted', true);
+end $$;
+
+create or replace function cancel_trade(p_game uuid, p_device text, p_trade uuid)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; t trades; me players;
+begin
+  select * into g from games where id = p_game;
+  if g.id is null then return json_build_object('ok', false, 'reason', 'no_game'); end if;
+
+  select * into me from players where game_id = p_game and device_id = p_device;
+  select * into t  from trades  where id = p_trade and game_id = p_game;
+  if me.id is null or t.id is null then
+    return json_build_object('ok', false, 'reason', 'no_trade');
+  end if;
+  if t.status <> 'pending' then
+    return json_build_object('ok', false, 'reason', 'not_pending');
+  end if;
+  -- The proposer withdraws; the host can clear a stuck offer off the board.
+  if t.from_player <> me.id and g.host_device <> p_device then
+    return json_build_object('ok', false, 'reason', 'not_yours');
+  end if;
+
+  update trades set status = 'cancelled' where id = t.id;
+  update games  set updated_at = now()    where id = p_game;
+  return json_build_object('ok', true);
+end $$;
+
 -- ----------------------------------------------------- phases / new games ---
 
 create or replace function set_phase(p_game uuid, p_device text, p_phase text)
@@ -599,10 +777,26 @@ begin
   if g.id is null then return json_build_object('ok', false, 'reason', 'no_game'); end if;
   if g.host_device <> p_device then return json_build_object('ok', false, 'reason', 'not_host'); end if;
 
-  if not ((g.phase = 'scoring' and p_phase = 'synergy')
+  -- synergy -> trade is deliberately absent. A synergy pins specific item ids to
+  -- a player; let those items move afterwards and it keeps paying its bonus while
+  -- rendering a dash for the lots that left. Closing the door beats patching it.
+  if not ((g.phase = 'scoring' and p_phase = 'trade')
+       or (g.phase = 'trade'   and p_phase = 'scoring')
+       or (g.phase = 'trade'   and p_phase = 'synergy')
        or (g.phase = 'synergy' and p_phase = 'results')
        or (g.phase = 'synergy' and p_phase = 'scoring')) then
     return json_build_object('ok', false, 'reason', 'bad_transition');
+  end if;
+
+  -- synergy -> scoring -> trade is still a way back in, so entering the trade
+  -- phase clears the board. One line, and no synergy can outlive its lots.
+  if p_phase = 'trade' then
+    delete from synergies where game_id = p_game;
+  end if;
+
+  -- Leaving trading, nothing pending should linger into the next phase.
+  if g.phase = 'trade' then
+    update trades set status = 'cancelled' where game_id = p_game and status = 'pending';
   end if;
 
   update games set phase = p_phase, updated_at = now() where id = p_game;
@@ -620,6 +814,7 @@ begin
   if g.host_device <> p_device then return json_build_object('ok', false, 'reason', 'not_host'); end if;
 
   delete from synergies where game_id = p_game;
+  delete from trades    where game_id = p_game;
   delete from bids      where game_id = p_game;
   delete from items     where game_id = p_game;
   update players set budget = 0, turn_pos = null where game_id = p_game;
@@ -678,7 +873,14 @@ returns json language sql stable security definer set search_path = public as $$
       select json_agg(json_build_object(
                'id', s.id, 'player_id', s.player_id, 'item_ids', s.item_ids,
                'bonus', s.bonus, 'label', s.label) order by s.created_at)
-      from synergies s where s.game_id = g.id), '[]'::json)
+      from synergies s where s.game_id = g.id), '[]'::json),
+    'trades', coalesce((
+      select json_agg(json_build_object(
+               'id', tr.id, 'from_player', tr.from_player, 'to_player', tr.to_player,
+               'offer_items', tr.offer_items, 'want_items', tr.want_items,
+               'status', tr.status) order by tr.created_at)
+      from trades tr
+      where tr.game_id = g.id and tr.status in ('pending','accepted')), '[]'::json)
   ) end
   from games g where g.id = p_game;
 $$;
@@ -702,6 +904,9 @@ grant execute on function
   sell_lot(uuid, text, uuid),
   give_lot(uuid, text, uuid, uuid),
   end_draft(uuid, text),
+  propose_trade(uuid, text, uuid, uuid[], uuid[]),
+  respond_trade(uuid, text, uuid, boolean),
+  cancel_trade(uuid, text, uuid),
   set_phase(uuid, text, text),
   reset_game(uuid, text),
   claim_host(uuid, text),

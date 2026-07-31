@@ -307,6 +307,17 @@
   .synrow .val{width:96px;flex:0 0 96px}
   .synrow .val input{text-align:center;font-family:var(--slab);font-weight:700}
 
+  /* ---------- trade ---------- */
+  .tradedelta{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-top:14px;
+    padding-top:12px;border-top:1px solid var(--rule)}
+  .tradedelta .cnt{font-weight:900;font-size:17px;letter-spacing:.02em}
+  .tradedelta .swing{font-size:13px;color:#5f5949}
+  /* the confirm box was built for the dark auction stage; on the cream trade
+     sheet it needs ink-on-parchment or the question is invisible */
+  .confirmbox.onlight{border-color:var(--brass-dk);background:rgba(226,194,104,.16)}
+  .confirmbox.onlight .cq{color:var(--ink-2)}
+  .confirmbox.onlight .cq b{color:var(--brass-dk)}
+
   /* ---------- results ---------- */
   .podium{display:flex;flex-direction:column;gap:10px;margin-bottom:24px}
   .rank{
@@ -382,7 +393,7 @@ const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0;
 const money = (n) => "$" + Math.round(n);
 const pts = (n) => (n > 0 ? "+" + n : String(n));
 const lots = (n) => n + (n === 1 ? " lot" : " lots");
-const PHASES = ["setup", "draft", "scoring", "synergy", "results"];
+const PHASES = ["setup", "draft", "scoring", "trade", "synergy", "results"];
 
 /* ============================ state ============================ */
 const freshState = (players = []) => ({
@@ -400,6 +411,7 @@ const freshState = (players = []) => ({
   bidLog: [],         // [{playerId, amount}]
   unsold: [],         // [{id,name}]
   synergies: [],      // [{id, playerId, itemIds, bonus, label}]
+  trades: [],         // ledger of executed swaps, for display only
 });
 
 /* A player is full once they hold their allowance of lots. maxLots = 0 means no
@@ -612,8 +624,41 @@ function reducer(state, a) {
     case "REMOVE_SYNERGY":
       return { ...state, synergies: state.synergies.filter((s) => s.id !== a.id) };
 
+    /* Two players swap the same number of lots. Equal counts is what keeps this
+       roster-neutral, so maxLots can't be breached by trading and needs no check.
+       The lot carries its appraisal with it — that's the whole decision. */
+    case "TRADE": {
+      const A = state.players.find((p) => p.id === a.aId);
+      const B = state.players.find((p) => p.id === a.bId);
+      if (!A || !B || A.id === B.id) return state;
+      if (!a.aItems.length || a.aItems.length !== a.bItems.length) return state;
+
+      const give = A.won.filter((it) => a.aItems.includes(it.id));
+      const get  = B.won.filter((it) => a.bItems.includes(it.id));
+      if (give.length !== a.aItems.length || get.length !== a.bItems.length) return state;
+
+      return {
+        ...state,
+        players: state.players.map((p) => {
+          if (p.id === A.id) return { ...p, won: [...p.won.filter((it) => !a.aItems.includes(it.id)), ...get] };
+          if (p.id === B.id) return { ...p, won: [...p.won.filter((it) => !a.bItems.includes(it.id)), ...give] };
+          return p;
+        }),
+        trades: [
+          ...state.trades,
+          { id: uid(), aId: A.id, bId: B.id,
+            aNames: give.map((it) => it.name), bNames: get.map((it) => it.name) },
+        ],
+      };
+    }
+
     case "GOTO":
-      return { ...state, phase: a.phase };
+      /* A synergy pins specific lot ids to a player. Let those lots move
+         afterwards and it keeps paying its bonus while showing a dash for what
+         left. Wiping the board on the way into trading is the total fix. */
+      return a.phase === "trade"
+        ? { ...state, phase: a.phase, synergies: [] }
+        : { ...state, phase: a.phase };
 
     case "NEW_GAME": {
       const s = freshState(state.players.map((p) => ({ name: p.name })));
@@ -634,7 +679,7 @@ const totalScore = (p, synergies) => baseScore(p) + synScore(p, synergies);
 
 /* ============================ chrome ============================ */
 function Masthead({ phase }) {
-  const labels = { setup: "Setup", draft: "Draft", scoring: "Scoring", synergy: "Synergy", results: "Results" };
+  const labels = { setup: "Setup", draft: "Draft", scoring: "Scoring", trade: "Trade", synergy: "Synergy", results: "Results" };
   const i = PHASES.indexOf(phase);
   return (
     <header className="masthead">
@@ -1145,7 +1190,166 @@ function ScoringScreen({ state, dispatch }) {
         <div className="note">
           {scored} of {totalItems} lots appraised. Totals update live — argue freely, then lock it in.
         </div>
-        <button className="btn" onClick={() => dispatch({ type: "GOTO", phase: "synergy" })}>Lock scores</button>
+        <button className="btn" onClick={() => dispatch({ type: "GOTO", phase: "trade" })}>Lock scores</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================ trade ============================ */
+/* On a shared screen there are no separate phones to send an offer between, so
+   consent is verbal — the same way SOLD and the appraisals already work. The
+   two-step confirm is what makes both parties say yes out loud. */
+function TradeScreen({ state, dispatch }) {
+  const { players, trades } = state;
+  const [aId, setAId] = useState(players[0] ? players[0].id : "");
+  const [bId, setBId] = useState(players[1] ? players[1].id : "");
+  const [aPick, setAPick] = useState([]);
+  const [bPick, setBPick] = useState([]);
+  const [armed, setArmed] = useState(false);
+  const [err, setErr] = useState("");
+
+  const A = players.find((p) => p.id === aId);
+  const B = players.find((p) => p.id === bId);
+
+  const reset = () => { setAPick([]); setBPick([]); setArmed(false); setErr(""); };
+  const pickA = (id) => { setArmed(false); setAPick((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id])); };
+  const pickB = (id) => { setArmed(false); setBPick((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id])); };
+
+  const sum = (p, ids) => (p ? p.won.filter((it) => ids.includes(it.id)).reduce((t, it) => t + num(it.points), 0) : 0);
+  const outVal = sum(A, aPick);
+  const inVal = sum(B, bPick);
+  const named = (p, ids) => (p ? p.won.filter((it) => ids.includes(it.id)).map((it) => it.name) : []);
+
+  const even = aPick.length > 0 && aPick.length === bPick.length;
+  const samePerson = !!A && !!B && A.id === B.id;
+
+  const arm = () => {
+    if (samePerson) return setErr("Pick two different players.");
+    if (!even) return setErr(aPick.length === bPick.length ? "Pick at least one lot from each side." : "Both sides have to give up the same number of lots.");
+    setErr("");
+    setArmed(true);
+  };
+
+  const execute = () => {
+    dispatch({ type: "TRADE", aId, bId, aItems: aPick, bItems: bPick });
+    reset();
+  };
+
+  const side = (p, picked, toggle, who) => (
+    <div>
+      <label className="label" htmlFor={"t" + who}>{who === "a" ? "First party" : "Second party"}</label>
+      <select id={"t" + who} value={who === "a" ? aId : bId}
+        onChange={(e) => { (who === "a" ? setAId : setBId)(e.target.value); reset(); }}>
+        {players.map((x) => <option key={x.id} value={x.id}>{x.name} ({lots(x.won.length)})</option>)}
+      </select>
+      <div style={{ marginTop: 12 }}>
+        <label className="label">Lots they give up</label>
+        <div className="checks">
+          {!p || p.won.length === 0 ? (
+            <span className="muted" style={{ fontSize: 13, padding: "4px 2px" }}>Nothing to trade.</span>
+          ) : p.won.map((it) => (
+            <label key={it.id}>
+              <input type="checkbox" checked={picked.includes(it.id)} onChange={() => toggle(it.id)} />
+              <span>{it.name} <span className="muted">· {pts(num(it.points))} pts</span></span>
+            </label>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="wrap">
+      <h1 className="sect-title slab">The Floor</h1>
+      <p className="sect-sub">
+        Two parties, same number of lots each way. Every appraisal is already on the board, so a lopsided swap is
+        a choice you make on purpose — usually to finish a set worth arguing for in the next round.
+      </p>
+
+      <div className="syn-form">
+        <div className="syn-grid">
+          {side(A, aPick, pickA, "a")}
+          {side(B, bPick, pickB, "b")}
+        </div>
+
+        <div className="tradedelta">
+          <span className="cnt slab">{aPick.length} for {bPick.length}</span>
+          {samePerson && <span className="swing">Pick two different players.</span>}
+          {even && !samePerson && A && B && (
+            <span className="swing">
+              {A.name} {outVal === inVal ? "breaks even" : (inVal - outVal > 0 ? "gains " + pts(inVal - outVal) : "gives up " + pts(inVal - outVal))}
+              {" · "}
+              {B.name} {outVal === inVal ? "breaks even" : (outVal - inVal > 0 ? "gains " + pts(outVal - inVal) : "gives up " + pts(outVal - inVal))}
+            </span>
+          )}
+        </div>
+
+        {!armed ? (
+          <div className="crow" style={{ marginTop: 12, justifyContent: "flex-start" }}>
+            <button className="btn" onClick={arm} disabled={!even || samePerson}>Execute trade</button>
+            {(aPick.length > 0 || bPick.length > 0) && (
+              <button className="btn btn-ghost" onClick={reset}>Clear</button>
+            )}
+          </div>
+        ) : (
+          <div className="confirmbox onlight" style={{ marginTop: 12 }}>
+            <div className="cq">
+              <b>{A.name}</b> gives {named(A, aPick).join(", ")} · <b>{B.name}</b> gives{" "}
+              {named(B, bPick).join(", ")}. Both agree?
+            </div>
+            <div className="crow">
+              <button className="btn" onClick={execute}>Confirm the swap</button>
+              <button className="btn btn-ghost" onClick={() => setArmed(false)}>Back out</button>
+            </div>
+          </div>
+        )}
+        <div className="err">{err}</div>
+      </div>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd"><h2>Trades made</h2><span className="hint">{trades.length} on the record</span></div>
+        <div className="card-bd">
+          {trades.length === 0 ? (
+            <p className="empty">None yet. Collections stand as the auction left them.</p>
+          ) : (
+            trades.map((t) => {
+              const pa = players.find((p) => p.id === t.aId);
+              const pb = players.find((p) => p.id === t.bId);
+              return (
+                <div className="synrow" key={t.id}>
+                  <div className="body">
+                    <div className="who slab">{pa ? pa.name : "—"} ⇄ {pb ? pb.name : "—"}</div>
+                    <div className="combo">{t.aNames.join(", ")}　→　{t.bNames.join(", ")}</div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <div className="card-hd"><h2>Where things stand</h2><span className="hint">base points only</span></div>
+        <div className="card-bd">
+          {[...players].sort((a, b) => baseScore(b) - baseScore(a)).map((p) => (
+            <div className="lineitem" key={p.id} style={{ gridTemplateColumns: "1fr auto auto" }}>
+              <div className="nm">{p.name}</div>
+              <div className="paid" style={{ paddingRight: 12 }}>{lots(p.won.length)}</div>
+              <div className="slab" style={{ fontWeight: 900, fontSize: 20, minWidth: 60, textAlign: "right" }}>
+                {pts(baseScore(p))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="stickybar">
+        <div className="note">Trade as many times as you like. Once you move on to synergies, collections are final.</div>
+        <div className="row" style={{ marginLeft: "auto" }}>
+          <button className="btn-cancel" onClick={() => dispatch({ type: "GOTO", phase: "scoring" })}>Back to appraisal</button>
+          <button className="btn" style={{ marginLeft: 0 }} onClick={() => dispatch({ type: "GOTO", phase: "synergy" })}>Done trading</button>
+        </div>
       </div>
     </div>
   );
@@ -1408,6 +1612,7 @@ function App() {
       {state.phase === "setup" && <SetupScreen state={state} dispatch={dispatch} />}
       {state.phase === "draft" && <DraftScreen state={state} dispatch={dispatch} />}
       {state.phase === "scoring" && <ScoringScreen state={state} dispatch={dispatch} />}
+      {state.phase === "trade" && <TradeScreen state={state} dispatch={dispatch} />}
       {state.phase === "synergy" && <SynergyScreen state={state} dispatch={dispatch} />}
       {state.phase === "results" && <ResultsScreen state={state} dispatch={dispatch} />}
     </>
