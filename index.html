@@ -549,6 +549,7 @@ const REASONS = {
   no_lot: "Nothing on the block right now.",
   need_players: "You need at least 2 players.",
   need_items: "Add at least one lot to the pool.",
+  too_many: "That's too many lots at once — add them in smaller batches.",
   budget_below_min: "The budget has to cover the minimum bid.",
   no_game: "No game with that code.",
   in_progress: "That game has already started — you can't join mid-auction.",
@@ -587,14 +588,6 @@ const rpc = async (fn, args) => {
     return { ok: false, reason: "network", message: String(e && e.message) };
   }
 };
-const tbl = async (q) => {
-  try {
-    const { error } = await q;
-    return error ? { ok: false, reason: "denied", message: error.message } : { ok: true };
-  } catch (e) {
-    return { ok: false, reason: "network", message: String(e && e.message) };
-  }
-};
 
 /* ============================================================================
    projectState — turn the get_game() snapshot into exactly the shape the
@@ -604,7 +597,11 @@ function projectState(j) {
   const g = j.game;
   const players = j.players.map((p) => ({
     id: p.id,
-    deviceId: p.device_id,
+    // The server never sends device ids any more — publishing the host's was
+    // what let anyone act as host. It answers the only two questions the UI
+    // ever asked of them instead.
+    isMe: !!p.is_me,
+    isHost: !!p.is_host,
     name: p.name,
     budget: p.budget,
     seat: p.seat,
@@ -635,7 +632,6 @@ function projectState(j) {
   return {
     id: g.id,
     code: g.code,
-    hostDevice: g.host_device,
     phase: g.phase,
     startingBudget: g.starting_budget,
     minBid: g.min_bid,
@@ -667,25 +663,35 @@ function projectState(j) {
 }
 
 /* ============================================================================
-   useGame — one snapshot, kept fresh by realtime, with a focus refetch and a
-   slow poll as insurance against a dropped event wedging a lot.
+   useGame — one snapshot, kept fresh by broadcast pings, with a focus refetch
+   and a slow poll as insurance against a dropped ping wedging a lot.
+
+   The database no longer replicates rows to the client: the tables are off the
+   realtime publication and unreadable anyway. So instead of listening for row
+   changes, every phone shouts a contentless "poke" after it does something and
+   everyone else refetches through get_game(), which is the one door that checks
+   you are actually in the room. A poke carries no data, so it cannot leak any.
 ============================================================================ */
 function useGame(gameId) {
   const [state, setState] = useState(null);
   const [status, setStatus] = useState("connecting");
   const [missing, setMissing] = useState(false);
+  const [unseated, setUnseated] = useState(false);
   const [fatal, setFatal] = useState(null);
   const debounce = useRef(null);
   const alive = useRef(true);
+  const chan = useRef(null);
 
   const fetchNow = useCallback(async () => {
     if (!gameId || !sb) return;
-    const { data, error } = await sb.rpc("get_game", { p_game: gameId });
+    const { data, error } = await sb.rpc("get_game", { p_game: gameId, p_device: DEVICE });
     if (!alive.current) return;
     if (error) { setStatus("offline"); setFatal(error.message); return; }
     setFatal(null);
-    if (!data) { setMissing(true); return; }
+    if (!data) { setMissing(true); return; }            // no such game
     setMissing(false);
+    if (data.seated === false) { setUnseated(true); return; }  // no seat in it
+    setUnseated(false);
     setState(projectState(data));
   }, [gameId]);
 
@@ -694,25 +700,26 @@ function useGame(gameId) {
     debounce.current = setTimeout(fetchNow, 80);
   }, [fetchNow]);
 
+  // Tell the other phones something moved. Fire-and-forget: if the socket is
+  // down the 5s poll picks it up anyway, so there is nothing useful to do with
+  // a failure here.
+  const poke = useCallback(() => {
+    const ch = chan.current;
+    if (ch) ch.send({ type: "broadcast", event: "poke", payload: {} });
+  }, []);
+
   useEffect(() => {
     if (!gameId || !sb) return;
     alive.current = true;
     setState(null);
     setMissing(false);
+    setUnseated(false);
     setStatus("connecting");
     fetchNow();
 
-    const ch = sb.channel("draft:" + gameId);
-    [
-      ["games", "id=eq." + gameId],
-      ["players", "game_id=eq." + gameId],
-      ["items", "game_id=eq." + gameId],
-      ["bids", "game_id=eq." + gameId],
-      ["synergies", "game_id=eq." + gameId],
-      ["trades", "game_id=eq." + gameId],
-    ].forEach(([table, filter]) => {
-      ch.on("postgres_changes", { event: "*", schema: "public", table, filter }, bump);
-    });
+    const ch = sb.channel("room:" + gameId, { config: { broadcast: { self: false } } });
+    chan.current = ch;
+    ch.on("broadcast", { event: "poke" }, bump);
     ch.subscribe((s) => {
       if (!alive.current) return;
       if (s === "SUBSCRIBED") { setStatus("live"); fetchNow(); }
@@ -726,6 +733,7 @@ function useGame(gameId) {
 
     return () => {
       alive.current = false;
+      chan.current = null;
       clearTimeout(debounce.current);
       clearInterval(poll);
       window.removeEventListener("focus", onFocus);
@@ -733,7 +741,7 @@ function useGame(gameId) {
     };
   }, [gameId, fetchNow, bump]);
 
-  return { state, status, missing, fatal, refetch: fetchNow };
+  return { state, status, missing, unseated, fatal, refetch: fetchNow, poke };
 }
 
 /* ============================================================================
@@ -890,14 +898,14 @@ function Lobby({ state, me, isHost, act }) {
   const [itemText, setItemText] = useState("");
   const [err, setErr] = useState("");
   const [copied, setCopied] = useState(false);
-  const host = state.players.find((p) => p.deviceId === state.hostDevice);
+  const host = state.players.find((p) => p.isHost);
   const nameOf = (id) => { const p = state.players.find((x) => x.id === id); return p ? p.name : null; };
 
   const addItems = async () => {
     const names = itemText.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
     if (!names.length) return;
     setItemText("");
-    const r = await act.addItems(names, me.id);
+    const r = await act.addItems(names);
     if (!r.ok) setErr(explain(r));
   };
 
@@ -942,7 +950,7 @@ function Lobby({ state, me, isHost, act }) {
                 <li key={p.id}>
                   <span className="seat slab">{String(p.seat).padStart(2, "0")}</span>
                   <span className="grow" style={{ fontWeight: 600 }}>{p.name}</span>
-                  {p.deviceId === state.hostDevice && <span className="badge">host</span>}
+                  {p.isHost && <span className="badge">host</span>}
                   {p.id === me.id && <span className="youtag">you</span>}
                   {(isHost || p.id === me.id) && state.players.length > 1 && (
                     <button className="x" title="Unseat" onClick={() => act.unseat(p.id)}>✕</button>
@@ -1244,7 +1252,7 @@ function DraftScreen({ state, me, isHost, act }) {
             {!isHost ? (
               <div className="hostnote">
                 {(() => {
-                  const h = players.find((p) => p.deviceId === state.hostDevice);
+                  const h = players.find((p) => p.isHost);
                   return (h ? h.name : "The host") + " closes this lot";
                 })()}
               </div>
@@ -1384,7 +1392,7 @@ function ScoringScreen({ state, me, isHost, act }) {
   const [err, setErr] = useState("");
   const scored = players.reduce((n, p) => n + p.won.filter((it) => String(it.points).trim() !== "").length, 0);
   const totalItems = players.reduce((n, p) => n + p.won.length, 0);
-  const host = players.find((p) => p.deviceId === state.hostDevice);
+  const host = players.find((p) => p.isHost);
 
   const lock = async () => {
     const r = await act.phase("trade");
@@ -1455,7 +1463,7 @@ function TradeScreen({ state, me, isHost, act }) {
   const [offer, setOffer] = useState([]);
   const [want, setWant] = useState([]);
   const [err, setErr] = useState("");
-  const host = players.find((p) => p.deviceId === state.hostDevice);
+  const host = players.find((p) => p.isHost);
 
   const others = players.filter((p) => p.id !== me.id);
   const effToId = toId || (others[0] ? others[0].id : "");
@@ -1680,7 +1688,7 @@ function SynergyScreen({ state, me, isHost, act }) {
   const [bonus, setBonus] = useState("");
   const [label, setLabel] = useState("");
   const [err, setErr] = useState("");
-  const host = players.find((p) => p.deviceId === state.hostDevice);
+  const host = players.find((p) => p.isHost);
 
   const effPlayerId = playerId || (eligible[0] ? eligible[0].id : "");
   const sel = players.find((p) => p.id === effPlayerId);
@@ -1822,7 +1830,7 @@ function ResultsScreen({ state, me, isHost, act, onLeave }) {
   const ranked = [...players].sort((a, b) => totalScore(b, synergies) - totalScore(a, synergies));
   const top = ranked.length ? totalScore(ranked[0], synergies) : 0;
   const winners = ranked.filter((p) => totalScore(p, synergies) === top);
-  const host = players.find((p) => p.deviceId === state.hostDevice);
+  const host = players.find((p) => p.isHost);
 
   const again = async () => {
     const r = await act.reset();
@@ -1995,7 +2003,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [gateErr, setGateErr] = useState("");
   const gameId = session ? session.gameId : null;
-  const { state, status, missing, fatal, refetch } = useGame(gameId);
+  const { state, status, missing, unseated, fatal, refetch, poke } = useGame(gameId);
 
   const leave = useCallback(() => {
     saveSession(null);
@@ -2027,9 +2035,19 @@ function App() {
 
   const act = useMemo(() => {
     const g = { p_game: gameId, p_device: DEVICE };
-    const after = async (p) => { const r = await p; refetch(); return r; };
+    // Refetch for me, poke for everyone else. Nothing arrives unasked any more.
+    const after = async (p) => { const r = await p; refetch(); poke(); return r; };
     return {
-      bid: (amount) => rpc("place_bid", { ...g, p_amount: amount }),
+      // The one exception to `after`: the bid screen renders your own bid
+      // optimistically and must not wait on a snapshot. It still has to poke,
+      // or nobody else sees the bid until the 5s poll — which would gut the
+      // auction. This used to ride on the `bids` INSERT reaching them by
+      // replication; that channel is closed now.
+      bid: async (amount) => {
+        const r = await rpc("place_bid", { ...g, p_amount: amount });
+        if (r && r.ok) poke();
+        return r;
+      },
       sold: (itemId) => after(rpc("sell_lot", { ...g, p_expected_item: itemId })),
       give: (itemId, playerId) =>
         after(rpc("give_lot", { ...g, p_expected_item: itemId, p_target: playerId || null })),
@@ -2041,27 +2059,37 @@ function App() {
       reset: () => after(rpc("reset_game", g)),
       claimHost: () => after(rpc("claim_host", g)),
       unseat: (playerId) => after(rpc("remove_player", { ...g, p_target: playerId })),
-      addItems: (names, playerId) =>
-        after(tbl(sb.from("items").insert(names.map((n) => ({ game_id: gameId, name: n.slice(0, 120), added_by: playerId }))))),
-      dropItem: (id) => after(tbl(sb.from("items").delete().eq("id", id))),
+      // These six used to write to the tables directly. They go through RPCs
+      // now for one reason: an RLS policy can check the game's phase but has no
+      // way to ask whether the caller is even in the room. A function taking
+      // p_device can. Note addItems no longer sends a player id — the server
+      // stamps added_by from the seat that called it.
+      addItems: (names) => after(rpc("add_items", { ...g, p_names: names })),
+      dropItem: (id) => after(rpc("drop_item", { ...g, p_item: id })),
       setPoints: (id, v) =>
-        after(tbl(sb.from("items").update({ points: String(v).trim() === "" ? null : num(v) }).eq("id", id))),
+        after(rpc("set_points", { ...g, p_item: id, p_points: String(v).trim() === "" ? null : num(v) })),
       addSyn: (playerId, itemIds, bonus, label) =>
-        after(tbl(sb.from("synergies").insert({ game_id: gameId, player_id: playerId, item_ids: itemIds, bonus, label }))),
-      editSyn: (id, patch) => after(tbl(sb.from("synergies").update(patch).eq("id", id))),
-      dropSyn: (id) => after(tbl(sb.from("synergies").delete().eq("id", id))),
-      // Trades move items.won_by, which no client may write directly, so all three
-      // go through security-definer RPCs rather than the table like synergies do.
+        after(rpc("add_synergy", { ...g, p_player: playerId, p_item_ids: itemIds, p_bonus: bonus, p_label: label })),
+      // null means "leave this field alone", so a partial patch stays partial
+      editSyn: (id, patch) =>
+        after(rpc("edit_synergy", {
+          ...g, p_syn: id,
+          p_item_ids: patch.item_ids === undefined ? null : patch.item_ids,
+          p_bonus: patch.bonus === undefined ? null : patch.bonus,
+          p_label: patch.label === undefined ? null : patch.label,
+        })),
+      dropSyn: (id) => after(rpc("drop_synergy", { ...g, p_syn: id })),
+      // Trades move items.won_by, so they were always RPC-only.
       propose: (toPlayer, offer, want) =>
         after(rpc("propose_trade", { ...g, p_to: toPlayer, p_offer: offer, p_want: want })),
       respond: (tradeId, accept) =>
         after(rpc("respond_trade", { ...g, p_trade: tradeId, p_accept: accept })),
       cancelTrade: (tradeId) => after(rpc("cancel_trade", { ...g, p_trade: tradeId })),
     };
-  }, [gameId, refetch]);
+  }, [gameId, refetch, poke]);
 
-  const me = state ? state.players.find((p) => p.deviceId === DEVICE) : null;
-  const isHost = !!(state && state.hostDevice === DEVICE);
+  const me = state ? state.players.find((p) => p.isMe) : null;
+  const isHost = !!(me && me.isHost);
 
   useEffect(() => { window.scrollTo(0, 0); }, [state && state.phase]);
 
@@ -2089,6 +2117,18 @@ function App() {
     );
   }
 
+  // The room exists but this device has no seat in it, so the server told us
+  // nothing else about it — hence session.code rather than state.code. Checked
+  // before !state, or an unseated device would sit on "Finding room…" forever.
+  if (unseated) {
+    return (
+      <>
+        <Masthead code={session.code} status={status} />
+        <Rejoin code={session.code} onJoin={join} onLeave={leave} busy={busy} err={gateErr} />
+      </>
+    );
+  }
+
   if (!state) {
     if (status === "offline") {
       return (
@@ -2106,16 +2146,7 @@ function App() {
     );
   }
 
-  if (!me) {
-    return (
-      <>
-        <Masthead code={state.code} phase={state.phase} status={status} />
-        <Rejoin code={state.code} onJoin={join} onLeave={leave} busy={busy} err={gateErr} />
-      </>
-    );
-  }
-
-  const host = state.players.find((p) => p.deviceId === state.hostDevice);
+  const host = state.players.find((p) => p.isHost);
   const takeOver = async () => {
     if (!confirm("Take over as host? Use this only if " + (host ? host.name + "'s phone" : "the host") + " has dropped out — they'll lose the gavel.")) return;
     await act.claimHost();

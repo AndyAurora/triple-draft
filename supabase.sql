@@ -27,6 +27,15 @@ alter table if exists games add column if not exists max_lots int not null defau
 -- alongside the new one and PostgREST could pick either.
 drop function if exists set_rules(uuid, text, int, int);
 
+-- get_game now takes the caller's device id so it can refuse to answer anyone
+-- without a seat. Same rule as above: the one-argument version has to go, or
+-- PostgREST sees two overloads and may pick the old wide-open one.
+drop function if exists get_game(uuid);
+
+-- find_game turned any room code into a game id for anyone who asked, and the
+-- client never called it. Gone rather than gated.
+drop function if exists find_game(text);
+
 -- ---------------------------------------------------------------- tables ----
 
 create table if not exists games (
@@ -137,27 +146,45 @@ create index if not exists bids_item_idx      on bids(item_id);
 create index if not exists synergies_game_idx on synergies(game_id);
 create index if not exists trades_game_idx    on trades(game_id, status);
 
+-- ----------------------------------------------------- one-time data wipe ---
+-- Every room created before this file locked the tables down was readable by
+-- anyone holding the publishable key — which is to say, by anyone. Those names,
+-- pools and bids were public the whole time they existed, so they get deleted
+-- rather than quietly re-protected.
+--
+-- The guard is the old open-read policy's own existence, so this fires exactly
+-- once: the very next statement below drops that policy, and on every later
+-- re-run of this file the `if` is false and the delete is skipped. Re-pasting
+-- this script will never throw away a live game.
+--
+-- It sits here, after the tables exist, rather than up in the migrations block,
+-- because `delete from games` needs `games` to be there when it runs.
+
+do $$
+begin
+  if exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'games' and policyname = 'p_read'
+  ) then
+    delete from games;   -- cascades to players, items, bids, synergies, trades
+  end if;
+end $$;
+
 -- ------------------------------------------------------------- privileges ---
--- Supabase grants anon/authenticated broad access to new public tables by
--- default. Revoke that and grant back exactly what the client needs, so the
--- security-definer RPCs stay the only write path for money and bids.
+-- The client gets no table privileges at all. Not select, not insert, nothing.
+-- Every read goes through get_game(), which refuses to answer a device without
+-- a seat in that room; every write goes through a security-definer RPC that
+-- checks the same thing. That indirection is not ceremony — an RLS policy is
+-- evaluated without any knowledge of who is asking (there is no login here;
+-- identity is the p_device argument), so a policy can gate on the game's phase
+-- but can never gate on room membership. Only a function taking p_device can.
 
 revoke all on games, players, items, bids, synergies, trades from anon, authenticated;
 
-grant select on games, players, items, bids, synergies, trades to anon, authenticated;
-
--- pool building happens in the lobby, straight from each player's phone
-grant insert (game_id, name, added_by), delete on items to anon, authenticated;
--- appraisal: only the points column is client-writable
-grant update (points) on items to anon, authenticated;
--- synergies are collaborative and fully editable during their phase
-grant insert (game_id, player_id, item_ids, bonus, label),
-      update (item_ids, bonus, label),
-      delete on synergies to anon, authenticated;
--- trades are read-only to the client: every write goes through an RPC, because
--- accepting one has to move items.won_by, which no client may touch.
-
 -- -------------------------------------------------------------------- RLS ---
+-- With no grants above, no policy is reachable and RLS is belt to the grants'
+-- braces. It stays enabled anyway so that a future accidental `grant select`
+-- fails closed instead of reopening the whole database.
 
 alter table games     enable row level security;
 alter table players   enable row level security;
@@ -166,57 +193,38 @@ alter table bids      enable row level security;
 alter table synergies enable row level security;
 alter table trades    enable row level security;
 
--- Everything about a game is public information by design (it is all read
--- aloud in the room anyway), so reads are open. Realtime also uses these
--- SELECT policies to decide what to broadcast.
-drop policy if exists p_read on games;      create policy p_read on games      for select to anon, authenticated using (true);
-drop policy if exists p_read on players;    create policy p_read on players    for select to anon, authenticated using (true);
-drop policy if exists p_read on items;      create policy p_read on items      for select to anon, authenticated using (true);
-drop policy if exists p_read on bids;       create policy p_read on bids       for select to anon, authenticated using (true);
-drop policy if exists p_read on synergies;  create policy p_read on synergies  for select to anon, authenticated using (true);
-drop policy if exists p_read on trades;     create policy p_read on trades     for select to anon, authenticated using (true);
-
--- games / players / bids / trades: no client write policies at all.
--- The security-definer RPCs below bypass RLS and are the only way in.
-
-drop policy if exists p_items_add on items;
-create policy p_items_add on items for insert to anon, authenticated
-  with check (exists (select 1 from games g where g.id = items.game_id and g.phase = 'lobby'));
-
-drop policy if exists p_items_drop on items;
-create policy p_items_drop on items for delete to anon, authenticated
-  using (exists (select 1 from games g where g.id = items.game_id and g.phase = 'lobby'));
-
--- column privileges already restrict this to points; the policy restricts when
+-- The old policies opened every table to `anon` for reading and let anyone in
+-- the right phase write items and synergies. Dropping them is what closes the
+-- door on an existing database.
+drop policy if exists p_read on games;
+drop policy if exists p_read on players;
+drop policy if exists p_read on items;
+drop policy if exists p_read on bids;
+drop policy if exists p_read on synergies;
+drop policy if exists p_read on trades;
+drop policy if exists p_items_add   on items;
+drop policy if exists p_items_drop  on items;
 drop policy if exists p_items_score on items;
-create policy p_items_score on items for update to anon, authenticated
-  using (exists (select 1 from games g where g.id = items.game_id and g.phase in ('scoring','synergy')))
-  with check (exists (select 1 from games g where g.id = items.game_id and g.phase in ('scoring','synergy')));
-
-drop policy if exists p_syn_write on synergies;
-create policy p_syn_write on synergies for insert to anon, authenticated
-  with check (exists (select 1 from games g where g.id = synergies.game_id and g.phase = 'synergy'));
-
-drop policy if exists p_syn_edit on synergies;
-create policy p_syn_edit on synergies for update to anon, authenticated
-  using (exists (select 1 from games g where g.id = synergies.game_id and g.phase = 'synergy'))
-  with check (exists (select 1 from games g where g.id = synergies.game_id and g.phase = 'synergy'));
-
-drop policy if exists p_syn_drop on synergies;
-create policy p_syn_drop on synergies for delete to anon, authenticated
-  using (exists (select 1 from games g where g.id = synergies.game_id and g.phase = 'synergy'));
+drop policy if exists p_syn_write   on synergies;
+drop policy if exists p_syn_edit    on synergies;
+drop policy if exists p_syn_drop    on synergies;
 
 -- --------------------------------------------------------------- realtime ---
+-- Postgres-changes replication is off. It decides what to send by consulting
+-- the SELECT policies that no longer exist, so it would go silent regardless —
+-- but removing the tables from the publication means the rows never leave the
+-- database in the first place. The client now nudges its peers with contentless
+-- broadcast pings and refetches through get_game().
 
 do $$
 declare t text;
 begin
   foreach t in array array['games','players','items','bids','synergies','trades'] loop
-    if not exists (
+    if exists (
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
     ) then
-      execute format('alter publication supabase_realtime add table public.%I', t);
+      execute format('alter publication supabase_realtime drop table public.%I', t);
     end if;
   end loop;
 end $$;
@@ -837,22 +845,196 @@ begin
   return json_build_object('ok', true);
 end $$;
 
+-- ============================================================================
+--  Pool building and appraisal. These six used to be plain table writes from
+--  the client, gated by RLS policies that could only ask "what phase is this
+--  game in?" — never "is this person even in the room?", because a policy has
+--  no access to the caller's device id. Moving them here is what adds the
+--  second question. Each one resolves a seat first and refuses without it.
+-- ============================================================================
+
+create or replace function add_items(p_game uuid, p_device text, p_names text[])
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players; v_name text; n int := 0;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase <> 'lobby' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+  if p_names is null or cardinality(p_names) = 0 then
+    return json_build_object('ok', false, 'reason', 'bad_input');
+  end if;
+  if cardinality(p_names) > 100 then
+    return json_build_object('ok', false, 'reason', 'too_many');
+  end if;
+
+  -- added_by comes from the caller's own seat, never from the client, so one
+  -- phone cannot put a lot into the pool under someone else's name.
+  foreach v_name in array p_names loop
+    v_name := nullif(btrim(v_name), '');
+    if v_name is not null then
+      insert into items (game_id, name, added_by) values (p_game, left(v_name, 120), me.id);
+      n := n + 1;
+    end if;
+  end loop;
+
+  return json_build_object('ok', true, 'added', n);
+end $$;
+
+create or replace function drop_item(p_game uuid, p_device text, p_item uuid)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase <> 'lobby' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+
+  -- scoped to p_game, so a seat in one room cannot reach into another
+  delete from items where id = p_item and game_id = p_game;
+  return json_build_object('ok', true);
+end $$;
+
+-- Appraisal is deliberately collaborative: anyone in the room may set any
+-- number, because the whole point is that it is argued out loud. p_points may
+-- be null, which clears the field.
+create or replace function set_points(p_game uuid, p_device text, p_item uuid, p_points numeric)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase not in ('scoring','synergy') then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+
+  update items set points = p_points where id = p_item and game_id = p_game;
+  return json_build_object('ok', true);
+end $$;
+
+create or replace function add_synergy(p_game uuid, p_device text, p_player uuid,
+                                       p_item_ids uuid[], p_bonus numeric, p_label text)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players; v_id uuid;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase <> 'synergy' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+  if not exists (select 1 from players where id = p_player and game_id = p_game) then
+    return json_build_object('ok', false, 'reason', 'bad_input');
+  end if;
+  if p_item_ids is not null and exists (
+    select 1 from unnest(p_item_ids) x
+    where not exists (select 1 from items i where i.id = x and i.game_id = p_game)
+  ) then
+    return json_build_object('ok', false, 'reason', 'bad_input');
+  end if;
+
+  insert into synergies (game_id, player_id, item_ids, bonus, label)
+  values (p_game, p_player, coalesce(p_item_ids, '{}'::uuid[]),
+          coalesce(p_bonus, 0), coalesce(left(p_label, 120), ''))
+  returning id into v_id;
+
+  return json_build_object('ok', true, 'id', v_id);
+end $$;
+
+-- Null arguments mean "leave this one alone", so the client can send a partial
+-- edit. An empty label is '' rather than null.
+create or replace function edit_synergy(p_game uuid, p_device text, p_syn uuid,
+                                        p_item_ids uuid[], p_bonus numeric, p_label text)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase <> 'synergy' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+  if p_item_ids is not null and exists (
+    select 1 from unnest(p_item_ids) x
+    where not exists (select 1 from items i where i.id = x and i.game_id = p_game)
+  ) then
+    return json_build_object('ok', false, 'reason', 'bad_input');
+  end if;
+
+  update synergies set
+    item_ids = coalesce(p_item_ids, item_ids),
+    bonus    = coalesce(p_bonus, bonus),
+    label    = coalesce(left(p_label, 120), label)
+  where id = p_syn and game_id = p_game;
+
+  return json_build_object('ok', true);
+end $$;
+
+create or replace function drop_synergy(p_game uuid, p_device text, p_syn uuid)
+returns json language plpgsql security definer set search_path = public as $$
+declare g games; me players;
+begin
+  select * into g from games where id = p_game;
+  select * into me from players where game_id = p_game and device_id = p_device;
+  if g.id is null or me.id is null then
+    return json_build_object('ok', false, 'reason', 'no_seat');
+  end if;
+  if g.phase <> 'synergy' then
+    return json_build_object('ok', false, 'reason', 'wrong_phase');
+  end if;
+
+  delete from synergies where id = p_syn and game_id = p_game;
+  return json_build_object('ok', true);
+end $$;
+
 -- ------------------------------------------------------------ the snapshot ---
 -- One round trip, one consistent view. Used for the initial load and for every
--- refetch triggered by realtime.
+-- refetch a broadcast ping triggers.
+--
+-- This is now the only way to read anything, and it answers three ways:
+--   * no such game            → null              ("that room is gone")
+--   * caller holds no seat    → {"seated": false} (the rejoin screen)
+--   * caller is in the room   → the full board
+--
+-- It no longer returns host_device or any device_id. Those were the whole
+-- impersonation vector: every RPC authenticates on the device string alone, so
+-- publishing the host's meant anyone could act as host. The client only ever
+-- used them to answer "who is host" and "who am I", so the server answers those
+-- two questions directly instead and keeps the strings.
 
-create or replace function get_game(p_game uuid)
+create or replace function get_game(p_game uuid, p_device text)
 returns json language sql stable security definer set search_path = public as $$
-  select case when g.id is null then null else json_build_object(
+  select case
+  when not exists (select 1 from players p where p.game_id = g.id and p.device_id = p_device)
+  then json_build_object('seated', false)
+  else json_build_object(
+    'seated', true,
     'game', json_build_object(
-      'id', g.id, 'code', g.code, 'host_device', g.host_device, 'phase', g.phase,
+      'id', g.id, 'code', g.code, 'phase', g.phase,
       'starting_budget', g.starting_budget, 'min_bid', g.min_bid, 'max_lots', g.max_lots,
       'item_index', g.item_index, 'turn_index', g.turn_index,
       'high_bid_amount', g.high_bid_amount, 'high_bid_player', g.high_bid_player
     ),
     'players', coalesce((
       select json_agg(json_build_object(
-               'id', p.id, 'device_id', p.device_id, 'name', p.name,
+               'id', p.id, 'name', p.name,
+               'is_me', (p.device_id = p_device),
+               'is_host', (p.device_id = g.host_device),
                'budget', p.budget, 'seat', p.seat, 'turn_pos', p.turn_pos)
              order by p.seat)
       from players p where p.game_id = g.id), '[]'::json),
@@ -885,13 +1067,6 @@ returns json language sql stable security definer set search_path = public as $$
   from games g where g.id = p_game;
 $$;
 
--- Resolve a room code without joining, so the client can rejoin by code alone.
-create or replace function find_game(p_code text)
-returns json language sql stable security definer set search_path = public as $$
-  select json_build_object('id', id, 'code', code, 'phase', phase)
-  from games where code = upper(btrim(p_code));
-$$;
-
 -- ------------------------------------------------------- function grants ----
 
 grant execute on function
@@ -910,8 +1085,13 @@ grant execute on function
   set_phase(uuid, text, text),
   reset_game(uuid, text),
   claim_host(uuid, text),
-  get_game(uuid),
-  find_game(text)
+  add_items(uuid, text, text[]),
+  drop_item(uuid, text, uuid),
+  set_points(uuid, text, uuid, numeric),
+  add_synergy(uuid, text, uuid, uuid[], numeric, text),
+  edit_synergy(uuid, text, uuid, uuid[], numeric, text),
+  drop_synergy(uuid, text, uuid),
+  get_game(uuid, text)
 to anon, authenticated;
 
 -- Postgres grants execute to PUBLIC by default, so revoking from anon alone
@@ -920,5 +1100,45 @@ to anon, authenticated;
 revoke execute on function gen_room_code()   from public, anon, authenticated;
 revoke execute on function advance_open(uuid) from public, anon, authenticated;
 revoke execute on function roster_full(uuid, uuid) from public, anon, authenticated;
+
+-- ------------------------------------------------------------ daily sweep ----
+
+-- create_game already deletes games idle for 12 hours, but it only runs when
+-- somebody opens a room. If nobody plays for a fortnight, last night's names
+-- sit in the table for a fortnight. pg_cron runs the same sweep on a clock, so
+-- the data ages out whether or not anyone shows up.
+--
+-- The job runs as the role that scheduled it (the project owner), not as anon,
+-- so it keeps working after the revokes above close the tables to the client.
+
+do $$
+begin
+  -- If pg_cron is not available the rest of this file is still worth having,
+  -- so swallow the failure and say so rather than rolling the whole script back.
+  begin
+    create extension if not exists pg_cron;
+  exception when others then
+    raise notice 'pg_cron unavailable (%) - skipping the daily sweep. Enable it under Dashboard > Integrations > Cron, then re-run this file.', sqlerrm;
+    return;
+  end;
+
+  -- Re-running this file should not stack up duplicate jobs. Some pg_cron
+  -- versions raise rather than returning false for an unknown name, so look in
+  -- cron.job first instead of leaning on unschedule's return value.
+  if exists (select 1 from cron.job where jobname = 'reap-stale-games') then
+    perform cron.unschedule('reap-stale-games');
+  end if;
+
+  -- 09:00 daily. pg_cron reads schedules as GMT unless cron.timezone says
+  -- otherwise, and 09:00 GMT is the small hours across North America, so a
+  -- sweep never lands mid-party. A game that ends just after one runs lives at
+  -- most one more day. Change to '0 * * * *' to sweep hourly instead.
+  perform cron.schedule(
+    'reap-stale-games',
+    '0 9 * * *',
+    $job$ delete from games where updated_at < now() - interval '12 hours' $job$
+  );
+end $$;
+
 
 -- done.
